@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest'
+import { matchesScrapedBaseline } from '../../src/main/services/web-chat/response-extractor'
 
 describe('Web Chat Scraping & Copy Candidate Sorting', () => {
   it('correctly sorts DOM nodes in document order without timsort corruption', () => {
@@ -31,21 +32,6 @@ describe('Web Chat Scraping & Copy Candidate Sorting', () => {
   })
 
   it('validates candidate text against scraped baseline correctly', () => {
-    const matchesScrapedBaseline = (candidateText: string, baseline?: string | null): boolean => {
-      if (!baseline || baseline.trim().length === 0) return true
-      if (!candidateText || candidateText.trim().length === 0) return false
-      if (baseline.trim().length < 30) return true
-      const normBase = baseline.replace(/[\s#*`_~>\-[\]()]/g, '').toLowerCase()
-      const normCand = candidateText.replace(/[\s#*`_~>\-[\]()]/g, '').toLowerCase()
-      if (normBase.length < 30 || normCand.length < 30) return true
-      const startAnchor = normBase.slice(0, 30)
-      const endAnchor = normBase.slice(-30)
-      return (
-        normCand.includes(startAnchor) ||
-        normCand.includes(endAnchor) ||
-        normBase.includes(normCand.slice(0, 30))
-      )
-    }
 
     const baseline = `Here is the solution to your issue:
 We updated the database pool configuration and increased the maximum connections.

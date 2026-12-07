@@ -7,7 +7,7 @@ export const googleProvider: AiProvider = {
   id: 'google',
   label: 'Google AI Studio',
   keyUrl: 'https://aistudio.google.com/apikey',
-  models: ['gemini-2.0-flash', 'gemini-1.5-flash', 'gemini-2.5-flash'],
+  models: ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'],
   async complete(input: CompleteInput): Promise<string> {
     const model = input.model.replace(/^models\//, '')
     const url = `${BASE}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(input.apiKey)}`

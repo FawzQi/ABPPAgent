@@ -93,7 +93,17 @@ export class SessionRepository {
     writeJsonAtomic(this.getSessionsFilePath(), list)
   }
 
+  private static timelineCache = new Map<string, TimelineItem[]>()
+  private static timelineWriteTimers = new Map<string, NodeJS.Timeout>()
+
   static deleteSession(id: string): boolean {
+    const timer = this.timelineWriteTimers.get(id)
+    if (timer) {
+      clearTimeout(timer)
+      this.timelineWriteTimers.delete(id)
+    }
+    this.timelineCache.delete(id)
+
     const list = this.getSessions()
     const filtered = list.filter((s) => s.id !== id)
     writeJsonAtomic(this.getSessionsFilePath(), filtered)
@@ -111,19 +121,50 @@ export class SessionRepository {
   }
 
   static getTimeline(sessionId: string): TimelineItem[] {
-    const list = readJsonSafe<TimelineItem[]>(this.getTimelineFilePath(sessionId), [])
-    return list.sort((a, b) => a.timestamp - b.timestamp)
+    let list = this.timelineCache.get(sessionId)
+    if (!list) {
+      list = readJsonSafe<TimelineItem[]>(this.getTimelineFilePath(sessionId), [])
+      this.timelineCache.set(sessionId, list)
+    }
+    return [...list].sort((a, b) => a.timestamp - b.timestamp)
+  }
+
+  static flushTimeline(sessionId: string): void {
+    const timer = this.timelineWriteTimers.get(sessionId)
+    if (timer) {
+      clearTimeout(timer)
+      this.timelineWriteTimers.delete(sessionId)
+    }
+    const list = this.timelineCache.get(sessionId)
+    if (list) {
+      writeJsonAtomic(this.getTimelineFilePath(sessionId), list)
+    }
   }
 
   static saveTimelineItem(item: TimelineItem): void {
-    const list = this.getTimeline(item.sessionId)
+    if (!this.timelineCache.has(item.sessionId)) {
+      this.getTimeline(item.sessionId)
+    }
+    const list = this.timelineCache.get(item.sessionId)!
     const index = list.findIndex((t) => t.id === item.id)
     if (index >= 0) {
       list[index] = item
     } else {
       list.push(item)
     }
-    writeJsonAtomic(this.getTimelineFilePath(item.sessionId), list)
+
+    const isImmediate = item.isFinish || item.id.includes('_err') || item.id.includes('_stopped') || item.role === 'user'
+    if (isImmediate) {
+      this.flushTimeline(item.sessionId)
+    } else {
+      if (!this.timelineWriteTimers.has(item.sessionId)) {
+        const timer = setTimeout(() => {
+          this.timelineWriteTimers.delete(item.sessionId)
+          this.flushTimeline(item.sessionId)
+        }, 150)
+        this.timelineWriteTimers.set(item.sessionId, timer)
+      }
+    }
   }
 
   static getModifiedFiles(sessionId: string): WorkspaceFileChange[] {

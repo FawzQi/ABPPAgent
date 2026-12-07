@@ -354,10 +354,10 @@ export const SourceControlPanel: React.FC = () => {
         )}
 
         {!hasAnyChanges && (
-          <div className="flex flex-col items-center justify-center p-6 text-xs text-slate-500 text-center">
+          <div className="flex flex-col items-center justify-center p-6 text-xs text-slate-400 text-center">
             <FileCode size={20} className="mb-1 opacity-50" />
             <span>Working tree clean</span>
-            <span className="text-[10px] text-slate-600 mt-0.5">No changes to commit</span>
+            <span className="text-[10px] text-slate-400 mt-0.5">No changes to commit</span>
           </div>
         )}
       </div>

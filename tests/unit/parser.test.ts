@@ -2,6 +2,68 @@ import { describe, it, expect } from 'vitest'
 import { ToolCallParser } from '../../src/main/services/agent/parser'
 
 describe('ToolCallParser', () => {
+  it('parses a fenced ```tool block (protocol v2)', () => {
+    const raw = '```tool\n{"tool":"read_file","args":{"AbsolutePath":"src/a.ts"}}\n```'
+    const parsed = ToolCallParser.parse(raw)
+    expect(parsed.toolCalls).toHaveLength(1)
+    expect(parsed.toolCalls[0].name).toBe('read_file')
+    expect(parsed.toolCalls[0].arguments.AbsolutePath).toBe('src/a.ts')
+    expect(parsed.cleanContent).toBe('')
+  })
+
+  it('uses the last complete fenced block and ignores an incomplete trailing one', () => {
+    const raw = [
+      '```tool',
+      '{"tool":"read_file","args":{"AbsolutePath":"first.ts"}}',
+      '```',
+      '```tool',
+      '{"tool":"read_file","args":{"AbsolutePath":"second.ts"}}',
+      '```',
+    ].join('\n')
+    const parsed = ToolCallParser.parse(raw)
+    expect(parsed.toolCalls).toHaveLength(1)
+    expect(parsed.toolCalls[0].arguments.AbsolutePath).toBe('second.ts')
+  })
+
+  it('marks an unclosed fenced tool block as truncated', () => {
+    const raw = '```tool\n{"tool":"write_file","args":{"TargetFile":"a.ts","CodeContent":"const x = 1'
+    const parsed = ToolCallParser.parse(raw)
+    expect(parsed.truncated).toBe(true)
+  })
+
+  it('strips the optional completion sentinel', () => {
+    const raw = '{"tool_call_name":"finish","parameter":{"summary":"done"}} [[TASK_COMPLETE]]'
+    const parsed = ToolCallParser.parse(raw)
+    expect(parsed.finished).toBe(true)
+    expect(parsed.cleanContent).toBe('done')
+  })
+
+  it('marks an unclosed mutating JSON envelope as truncated', () => {
+    const raw = '{"tool_call_name":"write_file","parameter":{"TargetFile":"a.ts","CodeContent":"const x = 1'
+    const parsed = ToolCallParser.parse(raw)
+    expect(parsed.truncated).toBe(true)
+  })
+
+  it('does not mark a complete envelope as truncated', () => {
+    const raw = '{"tool_call_name":"write_file","parameter":{"TargetFile":"a.ts","CodeContent":"const x = 1"}}'
+    const parsed = ToolCallParser.parse(raw)
+    expect(parsed.truncated).toBeFalsy()
+    expect(parsed.toolCalls).toHaveLength(1)
+  })
+
+  it('marks an unclosed XML tool block as truncated', () => {
+    const raw = '<tool_call name="write_file">\n{"TargetFile":"a.ts","CodeContent":"const x = 1"}\n'
+    const parsed = ToolCallParser.parse(raw)
+    expect(parsed.truncated).toBe(true)
+  })
+
+  it('carries a finish verification justification', () => {
+    const raw = '{"tool_call_name":"finish","parameter":{"summary":"done","VerificationJustification":"no tests in repo"}}'
+    const parsed = ToolCallParser.parse(raw)
+    expect(parsed.finished).toBe(true)
+    expect(parsed.verificationJustification).toBe('no tests in repo')
+  })
+
   it('extracts thinking blocks and clean text', () => {
     const raw = `<thought>
 I need to check the package.json file.
@@ -219,6 +281,17 @@ describe('ToolCallParser JSON envelope', () => {
     expect(p.toolCalls).toHaveLength(0)
   })
 
+  it('preserves incomplete calls as invalid rather than silently dropping them', () => {
+    const p = ToolCallParser.parse(`[
+      {"tool_call_name":"write_file","parameter":{"TargetFile":"src/a.ts"}},
+      {"tool_call_name":"read_file","parameter":{"AbsolutePath":"src/b.ts"}}
+    ]`)
+    expect(p.toolCalls).toHaveLength(1)
+    expect(p.invalidToolCalls).toHaveLength(1)
+    expect(p.invalidToolCalls?.[0].name).toBe('write_file')
+    expect(p.invalidToolCalls?.[0].error).toContain('CodeContent')
+  })
+
   it('parses batched tool calls in a JSON array', () => {
     const batch = `[
       {"thought":"Inspect dir","tool_call_name":"list_directory","parameter":{"DirectoryPath":"src"}},
@@ -239,5 +312,340 @@ describe('ToolCallParser JSON envelope', () => {
     expect(p.toolCalls).toHaveLength(2)
     expect(p.toolCalls[0].name).toBe('list_directory')
     expect(p.toolCalls[1].name).toBe('grep_search')
+  })
+
+  it('parses check_capabilities tool and normalizes capability aliases', () => {
+    const rawDirect = `{"thought": "inspecting tools", "tool_call_name": "check_capabilities", "parameter": {}}`
+    const p1 = ToolCallParser.parse(rawDirect)
+    expect(p1.toolCalls).toHaveLength(1)
+    expect(p1.toolCalls[0].name).toBe('check_capabilities')
+
+    const rawAliasListTools = `{"thought": "what tools exist", "tool_call_name": "list_tools", "parameter": {}}`
+    const p2 = ToolCallParser.parse(rawAliasListTools)
+    expect(p2.toolCalls).toHaveLength(1)
+    expect(p2.toolCalls[0].name).toBe('check_capabilities')
+
+    const rawAliasListSkills = `{"thought": "what skills exist", "tool_call_name": "list_skills", "parameter": {}}`
+    const p3 = ToolCallParser.parse(rawAliasListSkills)
+    expect(p3.toolCalls).toHaveLength(1)
+    expect(p3.toolCalls[0].name).toBe('check_capabilities')
+  })
+
+  it('diagnoses malformed tool call for check_capabilities without flagging as unknown tool', () => {
+    // Missing matching brace in JSON
+    const malformed = `{"thought": "check", "tool_call_name": "check_capabilities", "parameter": {`
+    const diag = ToolCallParser.diagnoseFailure(malformed)
+    expect(diag.type).toBe('SYNTAX_ERROR')
+    expect(diag.toolName).toBe('check_capabilities')
+  })
+
+  it('prevents truncating replace_file_content when code contains string ternaries with colons', () => {
+    // Unescaped quotes in code string (simulating web-chat raw format)
+    const raw = `{
+"thought": "Change scroll behavior to respect reduced motion.",
+"tool_call_name": "replace_file_content",
+"parameter": {
+"TargetFile": "src/pages/LandingPage.tsx",
+"TargetContent": " window.scrollTo({ top: 0, behavior: \\"smooth\\" });",
+"ReplacementContent": " window.scrollTo({ top: 0, behavior: reduceMotion ? \\"auto\\" : \\"smooth\\" });"
+}
+}`
+    const p = ToolCallParser.parse(raw)
+    expect(p.toolCalls).toHaveLength(1)
+    expect(p.toolCalls[0].name).toBe('replace_file_content')
+    const repl = p.toolCalls[0].arguments.ReplacementContent
+    expect(repl).toContain('reduceMotion ? "auto" : "smooth"')
+    expect(repl).not.toBe(' window.scrollTo({ top: 0')
+  })
+
+  it('prevents truncating write_file when code contains JS object literals, ternaries, and JSX', () => {
+    const fullCode = `import { useEffect, lazy, Suspense } from "react";
+import { useParams, useLocation } from "react-router-dom";
+import { Helmet } from "react-helmet-async";
+import { Navbar } from "../components/Navbar";
+import { Footer } from "../components/Footer";
+
+const HighlightPage = lazy(() =>
+ import("./HighlightPage").then((m) => ({ default: m.HighlightPage }))
+);
+
+export function LandingPage() {
+  const reduceMotion = useReducedMotion();
+  useEffect(() => {
+    const behavior = reduceMotion ? "auto" : "smooth";
+    window.scrollTo({ top: 0, behavior });
+  }, [reduceMotion]);
+
+  return (
+    <Helmet>
+      <meta name="description" content="Welcome to the Lab" />
+    </Helmet>
+  );
+}`
+
+    const raw = `{
+"thought": "Rewrite file",
+"tool_call_name": "write_file",
+"parameter": {
+"TargetFile": "src/pages/LandingPage.tsx",
+"CodeContent": ${JSON.stringify(fullCode)}
+}
+}`
+    const p = ToolCallParser.parse(raw)
+    expect(p.toolCalls).toHaveLength(1)
+    expect(p.toolCalls[0].name).toBe('write_file')
+    expect(p.toolCalls[0].arguments.CodeContent).toBe(fullCode)
+  })
+
+  describe('Markdown Protocol (AnythingButProPlan format)', () => {
+    it('parses ===Need=== extra file info request into read_file tool calls', () => {
+      const raw = `===Plan===
+- [ ] Read database config
+- [ ] Update database port
+======
+===Need===
+src/config/db.ts
+src/server.ts
+======
+===Files===
+None
+======
+===Explanation===
+I need to inspect db.ts and server.ts before modifying the connection pool.
+======`
+
+      const p = ToolCallParser.parse(raw)
+      expect(p.finished).toBeFalsy()
+      expect(p.toolCalls).toHaveLength(2)
+      expect(p.toolCalls[0].name).toBe('read_file')
+      expect(p.toolCalls[0].arguments.AbsolutePath).toBe('src/config/db.ts')
+      expect(p.toolCalls[1].name).toBe('read_file')
+      expect(p.toolCalls[1].arguments.AbsolutePath).toBe('src/server.ts')
+      expect(p.thinking?.content).toContain('Read database config')
+      expect(p.cleanContent).toContain('I need to inspect db.ts and server.ts')
+    })
+
+    it('parses inline Read: <path> directives as read_file tool calls', () => {
+      const raw = `Read: src/utils/math.ts
+Read: src/utils/string.ts
+
+===Explanation===
+Need more context on helper functions.
+======`
+
+      const p = ToolCallParser.parse(raw)
+      expect(p.toolCalls).toHaveLength(2)
+      expect(p.toolCalls[0].name).toBe('read_file')
+      expect(p.toolCalls[0].arguments.AbsolutePath).toBe('src/utils/math.ts')
+      expect(p.toolCalls[1].name).toBe('read_file')
+      expect(p.toolCalls[1].arguments.AbsolutePath).toBe('src/utils/string.ts')
+    })
+
+    it('parses full file writes and debug commands', () => {
+      const raw = `===Files===
+File: src/index.ts
+\`\`\`typescript
+export const greeting = "hello world";
+\`\`\`
+======
+===Explanation===
+Created index.ts with greeting.
+======
+===Debug===
+\`\`\`bash
+npm test
+npm run typecheck
+\`\`\`
+======`
+
+      const p = ToolCallParser.parse(raw)
+      expect(p.toolCalls).toHaveLength(3)
+      expect(p.toolCalls[0].name).toBe('write_file')
+      expect(p.toolCalls[0].arguments.TargetFile).toBe('src/index.ts')
+      expect(p.toolCalls[0].arguments.CodeContent).toBe('export const greeting = "hello world";')
+
+      expect(p.toolCalls[1].name).toBe('run_command')
+      expect(p.toolCalls[1].arguments.CommandLine).toBe('npm test')
+
+      expect(p.toolCalls[2].name).toBe('run_command')
+      expect(p.toolCalls[2].arguments.CommandLine).toBe('npm run typecheck')
+    })
+
+    it('parses SEARCH/REPLACE patches into replace_file_content calls', () => {
+      const raw = `===Files===
+File: src/app.ts
+<<<<<<< SEARCH
+const port = 3000;
+=======
+const port = 8080;
+>>>>>>> REPLACE
+======
+===Explanation===
+Switched port to 8080.
+======`
+
+      const p = ToolCallParser.parse(raw)
+      expect(p.toolCalls).toHaveLength(1)
+      expect(p.toolCalls[0].name).toBe('replace_file_content')
+      expect(p.toolCalls[0].arguments.TargetFile).toBe('src/app.ts')
+      expect(p.toolCalls[0].arguments.TargetContent).toBe('const port = 3000;')
+      expect(p.toolCalls[0].arguments.ReplacementContent).toBe('const port = 8080;')
+    })
+
+    it('parses file deletions (Delete: <path>) into delete_file calls', () => {
+      const raw = `===Files===
+Delete: src/old-util.ts
+======
+===Explanation===
+Deleted deprecated utility.
+======`
+
+      const p = ToolCallParser.parse(raw)
+      expect(p.toolCalls).toHaveLength(1)
+      expect(p.toolCalls[0].name).toBe('delete_file')
+      expect(p.toolCalls[0].arguments.TargetFile).toBe('src/old-util.ts')
+    })
+
+    it('parses completion when Files is None and no pending actions', () => {
+      const raw = `===Files===
+None
+======
+===Explanation===
+All changes verified and task is complete.
+======
+===Debug===
+None
+======`
+
+      const p = ToolCallParser.parse(raw)
+      expect(p.finished).toBe(true)
+      expect(p.cleanContent).toBe('All changes verified and task is complete.')
+      expect(p.toolCalls).toHaveLength(0)
+    })
+
+    it('unwraps outer markdown fence wrapping the protocol response', () => {
+      const inner = `===Files===
+File: src/hello.ts
+\`\`\`typescript
+console.log("hi");
+\`\`\`
+======
+===Explanation===
+Added greeting.
+======`
+      const raw = '```markdown\n' + inner + '\n```'
+
+      const p = ToolCallParser.parse(raw)
+      expect(p.toolCalls).toHaveLength(1)
+      expect(p.toolCalls[0].name).toBe('write_file')
+      expect(p.toolCalls[0].arguments.TargetFile).toBe('src/hello.ts')
+    })
+
+    it('robustly parses real-world LLM variations (single = delimiters, un-fenced Bash in Debug, 10 Need files)', () => {
+      const raw = `=Plan=
+[x] Acknowledge Turn 2 recovery and authoritative task ("audit this code base")
+[>] Identify key modified and core files to inspect for the audit
+[ ] Read core implementation, parser, session, IPC, and renderer files
+[ ] Run static checks/tests and summarize audit findings
+======
+
+=Need=
+src/main/ipc/handlers/ai-handlers.ts
+src/main/services/session/session-engine.ts
+src/main/services/session/turn-builder.ts
+src/main/services/session/context-budget.ts
+src/main/services/session/output-guard.ts
+src/main/services/session/response-protocol.ts
+src/main/services/coding/prompt-builder.ts
+src/main/services/coding/response-parser/index.ts
+src/main/services/coding/response-parser/markdown-parser.ts
+src/main/services/coding/response-parser/path-heuristics.ts
+=Files=
+None
+=Explanation=
+Recovering Turn 2 for task "audit this code base". Requesting the primary IPC, session orchestration, prompt/response parsing, and guard files first so we can inspect control flow, error handling, edge cases, and test coverage.
+=Debug=
+
+Bash
+git status -s && npm run typecheck
+======`
+
+      const p = ToolCallParser.parse(raw)
+      expect(p.formatError).toBeUndefined()
+      expect(p.toolCalls.length).toBe(11) // 10 read_file + 1 run_command
+
+      const readCalls = p.toolCalls.filter((c) => c.name === 'read_file')
+      expect(readCalls).toHaveLength(10)
+      expect(readCalls[0].arguments.AbsolutePath).toBe('src/main/ipc/handlers/ai-handlers.ts')
+      expect(readCalls[9].arguments.AbsolutePath).toBe('src/main/services/coding/response-parser/path-heuristics.ts')
+
+      const cmdCalls = p.toolCalls.filter((c) => c.name === 'run_command')
+      expect(cmdCalls).toHaveLength(1)
+      expect(cmdCalls[0].arguments.CommandLine).toBe('git status -s && npm run typecheck')
+
+      expect(p.thinking?.content).toContain('audit this code base')
+    })
+
+    it('robustly parses debug commands when Need and Files are None', () => {
+      const raw = `=Plan=
+[x] Review Run State and Strict Response Requirement for codebase audit
+[>] Provide structured codebase audit plan and guidance for the modified modules
+[ ] Inspect target files or diffs once provided in conversation
+======
+
+=Need=
+None
+=Files=
+None
+=Explanation=
+Ready to inspect.
+=Debug=
+
+Bash
+git status -s && git diff --stat && npm run typecheck && npm run lint && npm test
+======`
+
+      const p = ToolCallParser.parse(raw)
+      expect(p.formatError).toBeUndefined()
+      expect(p.toolCalls).toHaveLength(1)
+      expect(p.toolCalls[0].name).toBe('run_command')
+      expect(p.toolCalls[0].arguments.CommandLine).toBe(
+        'git status -s && git diff --stat && npm run typecheck && npm run lint && npm test',
+      )
+    })
+
+    it('tolerates markdown heading sections (## Need, ## Files, ## Debug) and relaxed patch markers', () => {
+      const raw = `## Plan
+- [x] plan step
+
+## Need
+- src/config.ts
+- \`src/utils.ts\`
+
+## Files
+### src/config.ts
+<<<<< SEARCH
+const DEBUG = false
+=====
+const DEBUG = true
+>>>>> REPLACE
+
+## Debug
+$ npm test
+`
+
+      const p = ToolCallParser.parse(raw)
+      expect(p.toolCalls.length).toBe(4) // 2 read_file, 1 replace_file_content, 1 run_command
+      expect(p.toolCalls[0].name).toBe('read_file')
+      expect(p.toolCalls[0].arguments.AbsolutePath).toBe('src/config.ts')
+      expect(p.toolCalls[1].name).toBe('read_file')
+      expect(p.toolCalls[1].arguments.AbsolutePath).toBe('src/utils.ts')
+      expect(p.toolCalls[2].name).toBe('replace_file_content')
+      expect(p.toolCalls[2].arguments.TargetFile).toBe('src/config.ts')
+      expect(p.toolCalls[2].arguments.TargetContent).toBe('const DEBUG = false')
+      expect(p.toolCalls[2].arguments.ReplacementContent).toBe('const DEBUG = true')
+      expect(p.toolCalls[3].name).toBe('run_command')
+      expect(p.toolCalls[3].arguments.CommandLine).toBe('npm test')
+    })
   })
 })

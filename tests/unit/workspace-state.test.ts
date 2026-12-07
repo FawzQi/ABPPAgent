@@ -2,7 +2,14 @@ import { describe, it, expect } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { validateCall, checkReread, forget, clearSessionState } from '../../src/main/services/agent/workspace-state'
+import {
+  validateCall,
+  checkReread,
+  forget,
+  clearSessionState,
+  recordRead,
+  hasReadCurrentVersion,
+} from '../../src/main/services/agent/workspace-state'
 import type { ToolCall } from '../../src/shared/types'
 
 const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-'))
@@ -40,5 +47,54 @@ describe('checkReread', () => {
     clearSessionState('session_to_clear')
     // After clearSessionState, reading the file again should start from 'ok' as fresh
     expect(checkReread('session_to_clear', file)).toBe('ok')
+  })
+
+  it('rejects grep_search paths outside the workspace', () => {
+    const err = validateCall(
+      { id: '1', name: 'grep_search', arguments: { Query: 'foo', Path: '../outside' } },
+      ws,
+    )
+    expect(err).toContain('outside the workspace')
+  })
+
+  it('rejects grep_search queries that look like options', () => {
+    const err = validateCall(
+      { id: '1', name: 'grep_search', arguments: { Query: '-f/etc/passwd', Path: '.' } },
+      ws,
+    )
+    expect(err).toContain('must not start with')
+  })
+
+  it('rejects symlink escapes', () => {
+    const link = path.join(ws, 'link-outside')
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'abpp-outside-'))
+    try {
+      if (!fs.existsSync(link)) fs.symlinkSync(outside, link, 'dir')
+      const err = validateCall(
+        { id: '1', name: 'read_file', arguments: { AbsolutePath: 'link-outside/secret.txt' } },
+        ws,
+      )
+      expect(err).toContain('symlink')
+    } finally {
+      try { fs.unlinkSync(link) } catch {}
+      fs.rmSync(outside, { recursive: true, force: true })
+    }
+  })
+
+  it('denies credential files', () => {
+    const err = validateCall(
+      { id: '1', name: 'read_file', arguments: { AbsolutePath: '.env' } },
+      ws,
+    )
+    expect(err).toContain('sensitive_path')
+  })
+
+  it('tracks whether the model has the current file version', () => {
+    const tracked = path.join(ws, 'tracked.txt')
+    fs.writeFileSync(tracked, 'one')
+    recordRead('track-session', tracked)
+    expect(hasReadCurrentVersion('track-session', tracked)).toBe(true)
+    fs.writeFileSync(tracked, 'two')
+    expect(hasReadCurrentVersion('track-session', tracked)).toBe(false)
   })
 })

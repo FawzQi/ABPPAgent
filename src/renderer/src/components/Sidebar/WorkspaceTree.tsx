@@ -44,7 +44,7 @@ export const WorkspaceTree: React.FC = () => {
 
       <div className="overflow-y-auto flex-1 p-2 space-y-0.5">
         {tree.length === 0 ? (
-          <div className="text-xs text-slate-500 px-2 py-4 text-center">Empty directory</div>
+          <div className="text-xs text-slate-400 px-2 py-4 text-center">Empty directory</div>
         ) : (
           tree.map((entry) => (
             <div

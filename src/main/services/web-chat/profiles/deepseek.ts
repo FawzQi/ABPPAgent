@@ -4,6 +4,7 @@ export const deepseekProfile: WebChatProfile = {
   id: 'deepseek',
   label: 'DeepSeek',
   url: 'https://chat.deepseek.com/',
+  loginUrlPattern: '/(?:sign[_-]?in|login)(?:[/?#]|$)',
   inputSelectors: [
     'textarea#chat-input',
     'textarea[placeholder]',
@@ -107,7 +108,9 @@ export const deepseekProfile: WebChatProfile = {
   `,
 
   getIsPausedScript: () => `
-    const btns = document.querySelectorAll('button, [role="button"]');
+    const btns = document.querySelectorAll(
+      'button, [role="button"], .ds-button, div[class*="button" i], span[class*="button" i], div[class*="continue" i], a[class*="button" i], [data-testid*="continue" i]'
+    );
     for (const b of btns) {
       if (b.offsetParent === null) continue;
       if (b.disabled || b.getAttribute('aria-disabled') === 'true') continue;
@@ -115,12 +118,35 @@ export const deepseekProfile: WebChatProfile = {
       if (/google|apple|github|email|account|login|sign in|sign up|cookie|policy|terms/i.test(label)) continue;
       if (
         /\\b(continue|resume|keep going|continue generating|continue thinking)\\b/i.test(label) ||
-        /(继续生成|继续思考|继续)/.test(label)
+        /(继续生成|继续思考|继续回答|继续输出|继续)/.test(label)
       ) {
         return b;
       }
     }
     return null;
+  `,
+
+  getHasStoppedSignScript: () => `
+    // Only the dedicated thought/status chip signals a real stop. Broad
+    // "status"/"header"/"state" containers also wrap thinking/progress labels
+    // ("深度思考中", "正在思考", "Thinking") and produced false stops on long
+    // reasoning turns, so they are excluded here.
+    const chips = document.querySelectorAll(
+      '.ds-thought, div[class*="thought" i], [data-testid*="thought" i], [class*="stopped" i], [class*="stop-label" i]'
+    );
+    for (const el of chips) {
+      if (el.offsetParent === null) continue;
+      // Skip anything that is really a progress/thinking indicator.
+      if (el.querySelector('svg[class*="spin" i], [aria-busy="true"], .animate-spin')) continue;
+      const text = (el.textContent || '').replace(/\\s+/g, ' ').trim();
+      if (!text || text.length > 40) continue;
+      if (/thinking|reasoning|generating|processing|深度思考|思考中|正在|生成中|处理中/i.test(text)) continue;
+      // Require the chip to *be* the stop label, not merely contain it in prose.
+      if (/^[⨂ⓧ✕×\\s]*stopped[.!…\\s]*$/i.test(text) || /^[⨂ⓧ✕×\\s]*已停止[。！…\\s]*$/.test(text)) {
+        return true;
+      }
+    }
+    return false;
   `,
 
   getIsBusyScript: () => `
@@ -134,6 +160,35 @@ export const deepseekProfile: WebChatProfile = {
       }
     }
     return false;
+  `,
+
+  getIsErrorScript: () => `
+    const BUSY = /server is (?:busy|overloaded|temporarily unavailable)|服务器繁忙|服务繁忙|network error|failed to fetch|rate limit|too many requests|please try again/i;
+    const CHALLENGE = /captcha|turnstile|verify (?:you are )?human|human verification|security check|challenge|请完成验证|人机验证|安全验证|拖动滑块/i;
+    const errorEls = document.querySelectorAll(
+      '.ds-message-error, .ds-toast, [role="alert"], [class*="error-message" i], [class*="alert-danger" i], [class*="captcha" i], [class*="verify" i]'
+    );
+    for (const el of errorEls) {
+      if (el.offsetParent !== null) {
+        const text = (el.textContent || '').trim();
+        if (BUSY.test(text) || CHALLENGE.test(text)) return text;
+      }
+    }
+    const respNodes = document.querySelectorAll('.ds-markdown, div[class*="markdown"]');
+    if (respNodes && respNodes.length > 0) {
+      const last = respNodes[respNodes.length - 1];
+      if (last && last.offsetParent !== null) {
+        const text = (last.textContent || '').trim();
+        if (
+          text.length < 500 &&
+          (BUSY.test(text) || CHALLENGE.test(text)) &&
+          !/<(?:tool_call|[|｜]{2}DSML[|｜]{2})/i.test(text)
+        ) {
+          return text;
+        }
+      }
+    }
+    return null;
   `,
 
   getCleanResponseScript: () => `

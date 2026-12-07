@@ -1,8 +1,9 @@
 import React, { useEffect, useRef } from 'react'
-import { User, Bot, Sparkles, CheckCircle2 } from 'lucide-react'
+import { User, Bot, Sparkles, CheckCircle2, CircleAlert, CircleDashed } from 'lucide-react'
 import { useSessionStore } from '../../stores/session-store'
 import { ThinkingCard } from './ThinkingCard'
 import { ToolCard } from './ToolCard'
+import { MarkdownContent } from './MarkdownContent'
 
 export const Timeline: React.FC = () => {
   const { timeline, activeSession } = useSessionStore()
@@ -21,7 +22,7 @@ export const Timeline: React.FC = () => {
           <div className="w-12 h-12 rounded-xl bg-sky-950/60 border border-sky-800/50 flex items-center justify-center text-sky-400 mb-3 shadow-lg">
             <Sparkles size={24} />
           </div>
-          <h2 className="text-sm font-semibold text-slate-200 mb-1">OpenCode Autonomous Agent Ready</h2>
+          <h2 className="text-sm font-semibold text-slate-200 mb-1">ABPPAgent Ready</h2>
           <p className="text-xs text-slate-400 leading-relaxed mb-4">
             Powered by your web chat subscription with zero API costs. The agent executes terminal commands, reads
             and writes code, and solves engineering tasks directly in your workspace.
@@ -40,10 +41,10 @@ export const Timeline: React.FC = () => {
           if (item.role === 'user') {
             return (
               <div key={item.id} className="flex gap-3 items-start justify-end">
-                <div className="bg-sky-600 text-white rounded-lg px-3.5 py-2 text-xs max-w-2xl leading-relaxed shadow-sm">
+                <div className="bg-[#1e2127] border border-[#2c3038] text-slate-100 rounded-lg px-3.5 py-2 text-xs max-w-2xl leading-relaxed shadow-xs">
                   {item.content}
                 </div>
-                <div className="w-7 h-7 rounded-full bg-sky-500 flex items-center justify-center text-white shrink-0 mt-0.5">
+                <div className="w-7 h-7 rounded-full bg-sky-600/80 border border-sky-500/40 flex items-center justify-center text-white shrink-0 mt-0.5">
                   <User size={14} />
                 </div>
               </div>
@@ -61,7 +62,7 @@ export const Timeline: React.FC = () => {
               <div
                 className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 mt-0.5 transition-colors ${
                   isFinished
-                    ? 'bg-emerald-950/80 border border-emerald-500 text-emerald-400 shadow-sm shadow-emerald-950'
+                    ? 'bg-emerald-950/80 border border-emerald-500/80 text-emerald-400'
                     : 'bg-[#1e2127] border border-[#2c3038] text-sky-400'
                 }`}
               >
@@ -73,19 +74,39 @@ export const Timeline: React.FC = () => {
 
                 {item.content && (
                   <div
-                    className={`rounded-lg p-3 text-xs leading-relaxed select-text whitespace-pre-wrap transition-all duration-200 ${
+                    className={`rounded-xl px-4 py-3 select-text transition-all duration-200 ${
                       isFinished
-                        ? 'border-2 border-emerald-500 bg-emerald-950/25 text-emerald-100 shadow-lg shadow-emerald-950/50 ring-1 ring-emerald-500/30'
+                        ? 'border border-emerald-500/40 bg-emerald-950/20 text-emerald-100'
                         : 'bg-[#1e2127] border border-[#2c3038] text-[#e6e8eb]'
                     }`}
                   >
                     {isFinished && (
-                      <div className="flex items-center gap-1.5 pb-2 mb-2 border-b border-emerald-500/30 text-emerald-400 font-semibold text-[11px] tracking-wide uppercase">
+                      <div className="flex items-center gap-1.5 pb-2 mb-2.5 border-b border-emerald-500/20 text-emerald-400 font-semibold text-[11px] tracking-wide uppercase">
                         <CheckCircle2 size={13} className="text-emerald-400" />
                         <span>Task Finished</span>
                       </div>
                     )}
-                    {item.content}
+                    <MarkdownContent content={item.content} />
+                    {item.verification && (
+                      <div className={`mt-2 flex items-start gap-1.5 border-t pt-2 text-[11px] ${
+                        item.verification.status === 'passed'
+                          ? 'border-emerald-500/20 text-emerald-300'
+                          : item.verification.status === 'failed'
+                            ? 'border-rose-500/20 text-rose-300'
+                            : 'border-slate-500/20 text-slate-400'
+                      }`}>
+                        {item.verification.status === 'passed' ? <CheckCircle2 size={13} /> : item.verification.status === 'failed' ? <CircleAlert size={13} /> : <CircleDashed size={13} />}
+                        <span>{item.verification.summary}</span>
+                      </div>
+                    )}
+                    {item.rawResponse && (
+                      <details className="mt-2 border-t border-rose-500/20 pt-2 text-[11px] text-rose-200/80">
+                        <summary className="cursor-pointer select-none">Raw provider response</summary>
+                        <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap bg-[#0f1115] p-2 rounded border border-[#2c3038] text-slate-300 select-text">
+                          {item.rawResponse}
+                        </pre>
+                      </details>
+                    )}
                   </div>
                 )}
               </div>

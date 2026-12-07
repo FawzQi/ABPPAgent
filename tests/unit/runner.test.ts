@@ -28,4 +28,29 @@ describe('ProcessRunner', () => {
     expect(res.isError).toBe(false)
     expect(chunks.join('')).toContain('stream chunk')
   })
+
+  it('aborts a running command and resolves promptly', async () => {
+    const controller = new AbortController()
+    const started = Date.now()
+    const promise = runner.run('call_abort', 'sleep 5', {
+      cwd: process.cwd(),
+      signal: controller.signal,
+    })
+    setTimeout(() => controller.abort(), 100)
+    const res = await promise
+    expect(Date.now() - started).toBeLessThan(2000)
+    expect(res.isError).toBe(true)
+    expect(res.output).toContain('aborted')
+  })
+
+  it('resolves immediately when already aborted', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    const res = await runner.run('call_pre_abort', 'sleep 5', {
+      cwd: process.cwd(),
+      signal: controller.signal,
+    })
+    expect(res.isError).toBe(true)
+    expect(res.output).toContain('aborted')
+  })
 })

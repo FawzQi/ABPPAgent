@@ -1,22 +1,14 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
+import { buildGrepArgs } from './grep-args'
 import { clipboard } from 'electron'
-import type { ToolResult } from '@shared/types'
+import type { CustomToolsConfig, ToolResult } from '@shared/types'
+import { getAvailableToolsList } from '../agent/prompt'
+import { SkillsService } from '../agent/skills-service'
+import { getExtendedEnv } from './env'
 
-export function getExtendedEnv(): NodeJS.ProcessEnv {
-  const home = process.env.HOME || ''
-  const extraPaths = [
-    path.dirname(process.execPath),
-    path.join(home, '.local/bin'),
-    '/usr/local/bin',
-    '/usr/bin',
-    '/bin',
-  ]
-  const currentPath = process.env.PATH || ''
-  const newPath = `${extraPaths.join(':')}:${currentPath}`
-  return { ...process.env, PATH: newPath }
-}
+export { getExtendedEnv } from './env'
 
 function runCliCommand(cwd: string, cmd: string, args: string[], timeoutMs: number = 30000): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   return new Promise((resolve) => {
@@ -29,6 +21,7 @@ function runCliCommand(cwd: string, cmd: string, args: string[], timeoutMs: numb
     let stdout = ''
     let stderr = ''
     let completed = false
+    const MAX_BUFFER = 2 * 1024 * 1024
 
     const timer = setTimeout(() => {
       if (!completed) {
@@ -39,10 +32,14 @@ function runCliCommand(cwd: string, cmd: string, args: string[], timeoutMs: numb
     }, timeoutMs)
 
     child.stdout?.on('data', (d) => {
-      stdout += String(d)
+      if (stdout.length < MAX_BUFFER) {
+        stdout += String(d)
+      }
     })
     child.stderr?.on('data', (d) => {
-      stderr += String(d)
+      if (stderr.length < MAX_BUFFER) {
+        stderr += String(d)
+      }
     })
     child.on('error', (err) => {
       if (!completed) {
@@ -190,18 +187,98 @@ export class CustomToolsService {
   }
 
   /**
-   * Runs fast grep search in the workspace.
+   * Runs fast grep search in the workspace with automatic vendor exclusions and safety output limits.
    */
-  static async grepSearch(toolCallId: string, workspacePath: string, query: string, targetPath?: string): Promise<ToolResult> {
+  static async grepSearch(
+    toolCallId: string,
+    workspacePath: string,
+    query: string,
+    targetPath?: string,
+    options: { glob?: string; context?: number; maxResults?: number } = {},
+  ): Promise<ToolResult> {
     const searchTarget = targetPath || '.'
-    const res = await runCliCommand(workspacePath, 'grep', ['-rnEH', query, searchTarget])
-    const output = (res.stdout + (res.stderr ? `\nSTDERR:\n${res.stderr}` : '')).trim()
+    const args = buildGrepArgs(query, searchTarget, {
+      glob: options.glob,
+      context: options.context,
+    })
+
+    const res = await runCliCommand(workspacePath, 'grep', args)
+    const rawOutput = (res.stdout + (res.stderr ? `\nSTDERR:\n${res.stderr}` : '')).trim()
+
+    if (!rawOutput) {
+      return {
+        toolCallId,
+        name: 'grep_search',
+        output: '(No matches found)',
+        isError: res.exitCode > 1,
+        exitCode: res.exitCode,
+      }
+    }
+
+    const MAX_LINES =
+      options.maxResults && Number.isFinite(options.maxResults)
+        ? Math.max(1, Math.min(500, Math.floor(options.maxResults)))
+        : 100
+    const MAX_BYTES = 64 * 1024
+    const lines = rawOutput.split('\n')
+    let truncated = false
+
+    let outputLines = lines
+    if (lines.length > MAX_LINES) {
+      outputLines = lines.slice(0, MAX_LINES)
+      truncated = true
+    }
+
+    let output = outputLines.join('\n')
+    if (output.length > MAX_BYTES) {
+      output = output.slice(0, MAX_BYTES)
+      truncated = true
+    }
+
+    if (truncated) {
+      output += `\n\n[Warning: Output truncated at ${MAX_LINES} matches / 64KB to prevent context window overflow. Refine your query or specify a subfolder Path.]`
+    }
+
     return {
       toolCallId,
       name: 'grep_search',
-      output: output || '(No matches found)',
+      output,
       isError: res.exitCode > 1, // grep returns 1 for no matches, which is not a failure
       exitCode: res.exitCode,
+      truncated,
+      hint: truncated ? 'Narrow the query, add a Glob, or set a smaller Path.' : undefined,
+    }
+  }
+
+  static checkCapabilities(
+    toolCallId: string,
+    workspacePath: string,
+    customTools?: CustomToolsConfig,
+  ): ToolResult {
+    const tools = getAvailableToolsList(customTools)
+    const skills = SkillsService.listSkills(workspacePath)
+
+    const sections: string[] = []
+    sections.push(`## Workspace Directory\n${workspacePath}`)
+
+    sections.push(`## Active Tools & Schemas (${tools.length} available)\n\n${tools.join('\n\n')}`)
+
+    if (skills.length > 0) {
+      const skillsFormatted = skills
+        .map((s) => `- **${s.name}** (${s.scope}): ${s.description || 'No description'} (path: \`${s.path}\`)`)
+        .join('\n')
+      sections.push(
+        `## Discovered Skills (${skills.length} available)\n\n${skillsFormatted}\n\nTo view complete instructions for any skill, invoke \`read_skill\` with: {"Name": "<skill_name>"}`,
+      )
+    } else {
+      sections.push('## Discovered Skills\n\nNo skills discovered in workspace or global paths.')
+    }
+
+    return {
+      toolCallId,
+      name: 'check_capabilities',
+      output: sections.join('\n\n'),
+      isError: false,
     }
   }
 }

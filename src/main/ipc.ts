@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import { dialog, ipcMain, BrowserWindow } from 'electron'
 import { IPC_CHANNELS } from '@shared/ipc-channels'
-import type { Session, WebChatTargetId, WebChatTargetInfo, CustomToolsConfig, PromptKey } from '@shared/types'
+import type { Session, WebChatTargetId, WebChatTargetInfo, WebChatDockSyncPayload, CustomToolsConfig, PromptKey, SkillScope, SkillInstallRequest, ClickRole } from '@shared/types'
 import { DEFAULT_CUSTOM_TOOLS_CONFIG } from '@shared/types'
 import { SessionRepository } from './services/db/repository'
 import {
@@ -11,7 +11,16 @@ import {
   openWebChat,
 } from './services/web-chat/web-chat-service'
 import { AgentOrchestrator } from './services/agent/orchestrator'
+import { formatRunLog } from './services/agent/run-log'
 import { DirectoryExplorer } from './services/tools/explorer'
+import {
+  getClickTargetsForTarget,
+  setClickTarget as setClickTargetStore,
+  clearClickTarget as clearClickTargetStore,
+  armCoordinatePicker,
+} from './services/web-chat/click-targets'
+import { getWebChatProfile } from './services/web-chat/profiles'
+import { ensureWindow, getWindow, previewChatKey, syncWebChatDock, onDockReveal } from './services/web-chat/window-manager'
 import * as GitService from './services/git/git-service'
 import { getFileSuggestionSettings, saveFileSuggestionSettings } from './services/agent/ai-settings'
 import { listProviders } from './services/agent/ai-providers'
@@ -24,7 +33,9 @@ import {
   resetPrompt,
   resetAllPrompts,
 } from './services/agent/base-prompt'
+import { SkillsService } from './services/agent/skills-service'
 import { clearSessionState } from './services/agent/workspace-state'
+import { NotificationService } from './services/notification/notification-service'
 
 export function registerIpcHandlers(): void {
   // Broadcast helper
@@ -41,6 +52,18 @@ export function registerIpcHandlers(): void {
     onTimelineUpdate: (item) => broadcast(IPC_CHANNELS.EVENT_TIMELINE_UPDATE, item),
     onSessionUpdate: (session) => broadcast(IPC_CHANNELS.EVENT_SESSION_UPDATE, session),
     onTerminalChunk: (data) => broadcast(IPC_CHANNELS.EVENT_TERMINAL_CHUNK, data),
+  })
+
+  // Setup notification service broadcast
+  NotificationService.setBroadcast(broadcast)
+
+  // Notify renderer when a docked web chat view asks to be revealed
+  onDockReveal((targetId) => {
+    broadcast(IPC_CHANNELS.EVENT_WEB_CHAT_DOCK_REVEAL, targetId)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.SYNC_WEB_CHAT_DOCK, async (_e, payload: WebChatDockSyncPayload) => {
+    await syncWebChatDock(payload)
   })
 
   // Setup status poller listener from web-chat-service
@@ -131,11 +154,53 @@ export function registerIpcHandlers(): void {
   })
 
   // 3. Execution
-  ipcMain.handle(IPC_CHANNELS.SEND_USER_MESSAGE, async (_e, sessionId: string, text: string) => {
-    AgentOrchestrator.handleUserMessage(sessionId, text).catch((err) => {
-      console.error('Agent execution error:', err)
-    })
-  })
+  ipcMain.handle(IPC_CHANNELS.SEND_USER_MESSAGE,
+    async (_e, sessionId: string, text: string, options?: { queue?: boolean; interrupt?: boolean }) => {
+      AgentOrchestrator.handleUserMessage(sessionId, text, options).catch((err) => {
+        console.error('Agent execution error:', err)
+      })
+    },
+  )
+
+  ipcMain.handle(IPC_CHANNELS.SCRAPE_WEB_CHAT_RESPONSE, (_e, sessionId: string) =>
+    AgentOrchestrator.scrapeAndContinue(sessionId),
+  )
+
+  ipcMain.handle(IPC_CHANNELS.GET_CLICK_TARGETS, (_e, targetId: WebChatTargetId) =>
+    getClickTargetsForTarget(targetId),
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.SET_CLICK_TARGET,
+    (_e, targetId: WebChatTargetId, role: ClickRole, x: number, y: number) =>
+      setClickTargetStore(targetId, role, x, y),
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.CLEAR_CLICK_TARGET,
+    (_e, targetId: WebChatTargetId, role: ClickRole) => {
+      clearClickTargetStore(targetId, role)
+    },
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.PICK_CLICK_TARGET,
+    async (_e, targetId: WebChatTargetId, role: ClickRole) => {
+      const target = getWebChatProfile(targetId)
+      // Reuse the session window if the agent is running for this target,
+      // otherwise fall back to the preview window.
+      let win = getWindow(previewChatKey(targetId))
+      if (!win || win.isDestroyed()) {
+        win = await ensureWindow(previewChatKey(targetId), target)
+      }
+      if (!win || win.isDestroyed()) return null
+      win.show()
+      win.focus()
+      const picked = await armCoordinatePicker(win)
+      if (!picked) return null
+      return setClickTargetStore(targetId, role, picked.x, picked.y)
+    },
+  )
 
   ipcMain.handle(IPC_CHANNELS.APPROVE_TOOL_CALL, (_e, _sessionId: string, toolCallId: string) => {
     AgentOrchestrator.approveToolCall(toolCallId)
@@ -155,6 +220,20 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.ABORT_AGENT, (_e, sessionId: string) => {
     AgentOrchestrator.abortAgent(sessionId)
   })
+
+  ipcMain.handle(IPC_CHANNELS.RETRY_LAST_TURN, (_e, sessionId: string) =>
+    AgentOrchestrator.retryLastTurn(sessionId),
+  )
+
+  ipcMain.handle(IPC_CHANNELS.ROLLBACK_TURN, (_e, sessionId: string, turnIndex: number) =>
+    AgentOrchestrator.rollbackTurn(sessionId, turnIndex),
+  )
+
+  ipcMain.handle(IPC_CHANNELS.ROLLBACK_LAST_TURN, (_e, sessionId: string) =>
+    AgentOrchestrator.rollbackLastTurn(sessionId),
+  )
+
+  ipcMain.handle(IPC_CHANNELS.GET_RUN_LOG, (_e, sessionId: string) => formatRunLog(sessionId))
 
   // 4. Workspace
   ipcMain.handle(IPC_CHANNELS.SELECT_WORKSPACE_FOLDER, async () => {
@@ -287,6 +366,60 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.RESET_BASE_PROMPT, async () => {
     resetBasePrompt()
     return getBasePrompt()
+  })
+
+  // 9. Skills Management
+  ipcMain.handle(IPC_CHANNELS.GET_SKILLS, async (_e, workspacePath?: string) => {
+    return SkillsService.listSkills(workspacePath)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.GET_SKILL_CONTENT, async (_e, skillId: string, workspacePath?: string) => {
+    return SkillsService.getSkillContent(skillId, workspacePath)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.TOGGLE_SKILL, async (_e, skillId: string, enabled: boolean, workspacePath?: string) => {
+    return SkillsService.toggleSkill(skillId, enabled, workspacePath)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.TOGGLE_ALL_SKILLS, async (_e, enabled: boolean, workspacePath?: string) => {
+    return SkillsService.toggleAllSkills(enabled, workspacePath)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.INSTALL_SKILL, async (_e, req: SkillInstallRequest, workspacePath?: string) => {
+    if (req.sourceType === 'git') {
+      return SkillsService.installFromGit(req.gitUrl!, req.targetScope, workspacePath)
+    }
+    if (req.sourceType === 'local-folder') {
+      return SkillsService.installFromLocalPath(req.localPath!, req.targetScope, workspacePath)
+    }
+    if (req.sourceType === 'create') {
+      return SkillsService.createNewSkill(req.name!, req.description || '', req.targetScope, workspacePath)
+    }
+    throw new Error(`Unsupported install source type: ${(req as any).sourceType}`)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.DELETE_SKILL, async (_e, skillId: string, workspacePath?: string) => {
+    return SkillsService.deleteSkill(skillId, workspacePath)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.OPEN_SKILLS_FOLDER, async (_e, scope: SkillScope, workspacePath?: string) => {
+    return SkillsService.openSkillsFolder(scope, workspacePath)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.PICK_LOCAL_SKILL_DIRECTORY, async () => {
+    const win = BrowserWindow.getFocusedWindow()
+    const result = await dialog.showOpenDialog(win!, {
+      title: 'Select Skill Folder or SKILL.md File',
+      properties: ['openDirectory', 'openFile'],
+      filters: [{ name: 'Markdown or All Files', extensions: ['md', '*'] }],
+    })
+    if (result.canceled || !result.filePaths.length) return null
+    return result.filePaths[0]
+  })
+
+  // 10. Interventions
+  ipcMain.handle(IPC_CHANNELS.DISMISS_INTERVENTION, async (_e, id: string) => {
+    return NotificationService.dismissIntervention(id)
   })
 }
 

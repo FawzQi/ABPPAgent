@@ -216,18 +216,16 @@ export async function unstageFile(root: string, relativePath: string): Promise<v
 }
 
 export async function discardFile(root: string, relativePath: string): Promise<void> {
-  // If the file is untracked, remove it from disk
   const absolutePath = path.isAbsolute(relativePath) ? relativePath : path.join(root, relativePath)
-  try {
-    const isGitTracked = await runGit(root, ['ls-files', '--error-unmatch', '--', relativePath])
-    if (!isGitTracked.ok) {
-      await fs.unlink(absolutePath)
-      return
-    }
-  } catch {
-    // ignore
+
+  // 1. If untracked by git, remove file or directory recursively from disk
+  const isGitTracked = await runGit(root, ['ls-files', '--error-unmatch', '--', relativePath])
+  if (!isGitTracked.ok) {
+    await fs.rm(absolutePath, { recursive: true, force: true })
+    return
   }
 
+  // 2. Tracked file: restore working tree
   const modern = await runGit(root, ['restore', '--worktree', '--', relativePath])
   if (modern.ok) return
   const legacy = await runGit(root, ['checkout', '--', relativePath])
@@ -290,5 +288,94 @@ export async function getDiffContent(
     original,
     modified,
     exists: original !== '' || modified !== '',
+  }
+}
+
+/**
+ * Creates an ephemeral git checkpoint for a session turn without altering HEAD or active branch.
+ * Stores commit hash under `refs/abpp/checkpoints/<sessionId>/turn-<turnIndex>`.
+ */
+export async function createCheckpoint(
+  root: string,
+  sessionId: string,
+  turnIndex: number,
+): Promise<string | null> {
+  if (!(await isRepository(root))) return null
+
+  const shadowIndex = path.join(root, '.git', `abpp_index_${sessionId}_${turnIndex}`)
+  const env = { ...process.env, GIT_INDEX_FILE: shadowIndex, GIT_TERMINAL_PROMPT: '0' }
+
+  const addRes = await new Promise<ProcessResult>((resolve) => {
+    const child = spawn('git', ['add', '-A'], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] })
+    let stdout = ''
+    let stderr = ''
+    child.stdout?.on('data', (d) => { stdout += String(d) })
+    child.stderr?.on('data', (d) => { stderr += String(d) })
+    child.on('close', (code) => resolve({ ok: code === 0, stdout, stderr }))
+  })
+  if (!addRes.ok) {
+    try { await fs.rm(shadowIndex, { force: true }) } catch {}
+    return null
+  }
+
+  const writeTreeRes = await new Promise<ProcessResult>((resolve) => {
+    const child = spawn('git', ['write-tree'], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] })
+    let stdout = ''
+    let stderr = ''
+    child.stdout?.on('data', (d) => { stdout += String(d) })
+    child.stderr?.on('data', (d) => { stderr += String(d) })
+    child.on('close', (code) => resolve({ ok: code === 0, stdout, stderr }))
+  })
+  try { await fs.rm(shadowIndex, { force: true }) } catch {}
+
+  if (!writeTreeRes.ok) return null
+  const treeHash = writeTreeRes.stdout.trim()
+  if (!treeHash) return null
+
+  const commitRes = await runGit(root, [
+    'commit-tree',
+    treeHash,
+    '-m',
+    `ABPPAgent Checkpoint: ${sessionId} Turn ${turnIndex}`,
+  ])
+  if (!commitRes.ok) return null
+  const commitHash = commitRes.stdout.trim()
+
+  const refName = `refs/abpp/checkpoints/${sessionId}/turn-${turnIndex}`
+  await runGit(root, ['update-ref', refName, commitHash])
+  return commitHash
+}
+
+/**
+ * Restores working tree to a previously recorded turn checkpoint.
+ */
+export async function restoreCheckpoint(
+  root: string,
+  sessionId: string,
+  turnIndex: number,
+): Promise<boolean> {
+  if (!(await isRepository(root))) return false
+  const refName = `refs/abpp/checkpoints/${sessionId}/turn-${turnIndex}`
+  const verify = await runGit(root, ['rev-parse', '--verify', refName])
+  if (!verify.ok) return false
+
+  const restoreRes = await runGit(root, ['restore', '--worktree', `--source=${refName}`, '--', '.'])
+  if (restoreRes.ok) return true
+
+  const checkoutRes = await runGit(root, ['checkout', refName, '--', '.'])
+  return checkoutRes.ok
+}
+
+/**
+ * Clean up ephemeral checkpoint references when a session is deleted.
+ */
+export async function deleteSessionCheckpoints(root: string, sessionId: string): Promise<void> {
+  if (!(await isRepository(root))) return
+  const list = await runGit(root, ['for-each-ref', '--format=%(refname)', `refs/abpp/checkpoints/${sessionId}`])
+  if (list.ok && list.stdout) {
+    const refs = list.stdout.split('\n').filter(Boolean)
+    for (const r of refs) {
+      await runGit(root, ['update-ref', '-d', r])
+    }
   }
 }

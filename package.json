@@ -10,6 +10,7 @@
     "start": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
+    "eval:agent": "node scripts/run-agent-evals.mjs",
     "test:watch": "vitest",
     "postinstall": "node node_modules/electron/install.js",
     "package:linux": "electron-vite build && electron-builder --linux"

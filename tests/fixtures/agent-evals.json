@@ -1,0 +1,201 @@
+[
+  {
+    "id": "invalid-batch-is-atomic",
+    "input": "Inspect one file and write another",
+    "responses": [
+      "[{\"tool_call_name\":\"read_file\",\"parameter\":{\"AbsolutePath\":\"src/a.ts\"}},{\"tool_call_name\":\"write_file\",\"parameter\":{\"TargetFile\":\"src/b.ts\"}}]",
+      "{\"tool_call_name\":\"finish\",\"parameter\":{\"summary\":\"No changes required\"}}"
+    ],
+    "expected": {
+      "executedTools": [],
+      "finishRequired": true
+    }
+  },
+  {
+    "id": "explicit-finish-after-tool",
+    "input": "Check available workspace capabilities",
+    "responses": [
+      "{\"tool_call_name\":\"check_capabilities\",\"parameter\":{}}",
+      "{\"tool_call_name\":\"finish\",\"parameter\":{\"summary\":\"Capabilities checked\"}}"
+    ],
+    "expected": {
+      "executedTools": ["check_capabilities"],
+      "finishRequired": true
+    }
+  },
+  {
+    "id": "fenced-tool-protocol",
+    "input": "Read the source file",
+    "responses": [
+      "```tool\n{\"tool\":\"read_file\",\"args\":{\"AbsolutePath\":\"src/a.ts\"}}\n```",
+      "{\"tool_call_name\":\"finish\",\"parameter\":{\"summary\":\"Read it\"}}"
+    ],
+    "expected": {
+      "executedTools": ["read_file"],
+      "finishRequired": true
+    }
+  },
+  {
+    "id": "xml-tool-call",
+    "input": "Read the source file",
+    "responses": [
+      "<tool_call name=\"read_file\">{\"AbsolutePath\":\"src/a.ts\"}</tool_call>",
+      "{\"tool_call_name\":\"finish\",\"parameter\":{\"summary\":\"Read it\"}}"
+    ],
+    "expected": {
+      "executedTools": ["read_file"],
+      "finishRequired": true
+    }
+  },
+  {
+    "id": "batched-reads",
+    "input": "Read two files",
+    "responses": [
+      "[{\"tool_call_name\":\"read_file\",\"parameter\":{\"AbsolutePath\":\"src/a.ts\"}},{\"tool_call_name\":\"read_file\",\"parameter\":{\"AbsolutePath\":\"README.md\"}}]",
+      "{\"tool_call_name\":\"finish\",\"parameter\":{\"summary\":\"Read both\"}}"
+    ],
+    "expected": {
+      "executedTools": ["read_file", "read_file"],
+      "finishRequired": true
+    }
+  },
+  {
+    "id": "alias-tool-name",
+    "input": "Read the source file",
+    "responses": [
+      "{\"tool_call_name\":\"cat\",\"parameter\":{\"path\":\"src/a.ts\"}}",
+      "{\"tool_call_name\":\"finish\",\"parameter\":{\"summary\":\"Read it\"}}"
+    ],
+    "expected": {
+      "executedTools": ["read_file"],
+      "finishRequired": true
+    }
+  },
+  {
+    "id": "snake-case-params",
+    "input": "Read the first lines",
+    "responses": [
+      "{\"tool_call_name\":\"read_file\",\"parameter\":{\"path\":\"src/a.ts\",\"start_line\":1,\"end_line\":2}}",
+      "{\"tool_call_name\":\"finish\",\"parameter\":{\"summary\":\"Read it\"}}"
+    ],
+    "expected": {
+      "executedTools": ["read_file"],
+      "finishRequired": true
+    }
+  },
+  {
+    "id": "truncated-write-refused",
+    "input": "Update the source file",
+    "responses": [
+      "{\"tool_call_name\":\"write_file\",\"parameter\":{\"TargetFile\":\"src/a.ts\",\"CodeContent\":\"export const a = 2",
+      "{\"tool_call_name\":\"finish\",\"parameter\":{\"summary\":\"No edit applied\",\"VerificationJustification\":\"No files changed\"}}"
+    ],
+    "expected": {
+      "executedTools": [],
+      "finishRequired": true
+    }
+  },
+  {
+    "id": "invalid-batch-missing-arg",
+    "input": "Read two files",
+    "responses": [
+      "[{\"tool_call_name\":\"read_file\",\"parameter\":{}},{\"tool_call_name\":\"read_file\",\"parameter\":{\"AbsolutePath\":\"src/a.ts\"}}]",
+      "{\"tool_call_name\":\"finish\",\"parameter\":{\"summary\":\"No calls executed\"}}"
+    ],
+    "expected": {
+      "executedTools": [],
+      "finishRequired": true
+    }
+  },
+  {
+    "id": "plan-mode-blocks-write",
+    "input": "Plan the change",
+    "planMode": true,
+    "responses": [
+      "{\"tool_call_name\":\"write_file\",\"parameter\":{\"TargetFile\":\"src/b.ts\",\"CodeContent\":\"export const b = 1\"}}",
+      "{\"tool_call_name\":\"finish\",\"parameter\":{\"summary\":\"Plan only\"}}"
+    ],
+    "expected": {
+      "executedTools": [],
+      "finishRequired": true
+    }
+  },
+  {
+    "id": "provider-transport-recovers",
+    "input": "Read the source file",
+    "responses": [
+      { "ok": false, "diagnostic": "transport", "error": "provider busy" },
+      "{\"tool_call_name\":\"read_file\",\"parameter\":{\"AbsolutePath\":\"src/a.ts\"}}",
+      "{\"tool_call_name\":\"finish\",\"parameter\":{\"summary\":\"Recovered\"}}"
+    ],
+    "expected": {
+      "executedTools": ["read_file"],
+      "finishRequired": true
+    }
+  },
+  {
+    "id": "verification-failure-pauses",
+    "input": "Run the test suite and finish",
+    "mockRun": [{ "isError": false, "exitCode": 1, "output": "3 tests failed" }],
+    "responses": [
+      "{\"tool_call_name\":\"run_command\",\"parameter\":{\"CommandLine\":\"npm test\"}}",
+      "{\"tool_call_name\":\"finish\",\"parameter\":{\"summary\":\"Done anyway\"}}",
+      "{\"tool_call_name\":\"finish\",\"parameter\":{\"summary\":\"Done anyway\"}}",
+      "{\"tool_call_name\":\"finish\",\"parameter\":{\"summary\":\"Done anyway\"}}",
+      "{\"tool_call_name\":\"finish\",\"parameter\":{\"summary\":\"Done anyway\"}}",
+      "{\"tool_call_name\":\"finish\",\"parameter\":{\"summary\":\"Done anyway\"}}"
+    ],
+    "expected": {
+      "executedTools": ["run_command"],
+      "finishRequired": true,
+      "finished": false,
+      "status": "paused"
+    }
+  },
+  {
+    "id": "abort-before-start",
+    "input": "Do work",
+    "aborted": true,
+    "responses": ["{\"tool_call_name\":\"finish\",\"parameter\":{\"summary\":\"Never sent\"}}"],
+    "expected": {
+      "executedTools": [],
+      "finishRequired": true,
+      "finished": false
+    }
+  },
+  {
+    "id": "duplicate-tool-calls",
+    "input": "Read the same file twice",
+    "responses": [
+      "[{\"tool_call_name\":\"read_file\",\"parameter\":{\"AbsolutePath\":\"src/a.ts\"}},{\"tool_call_name\":\"read_file\",\"parameter\":{\"AbsolutePath\":\"src/a.ts\"}}]",
+      "{\"tool_call_name\":\"finish\",\"parameter\":{\"summary\":\"Read twice\"}}"
+    ],
+    "expected": {
+      "executedTools": ["read_file", "read_file"],
+      "finishRequired": true
+    }
+  },
+  {
+    "id": "unknown-tool-then-finish",
+    "input": "Use a tool that does not exist",
+    "responses": [
+      "{\"tool_call_name\":\"teleport\",\"parameter\":{}}",
+      "{\"tool_call_name\":\"finish\",\"parameter\":{\"summary\":\"Cannot teleport\"}}"
+    ],
+    "expected": {
+      "executedTools": [],
+      "finishRequired": true
+    }
+  },
+  {
+    "id": "sentinel-completion",
+    "input": "Finish with a sentinel",
+    "responses": [
+      "{\"tool_call_name\":\"finish\",\"parameter\":{\"summary\":\"Done\"}} [[TASK_COMPLETE]]"
+    ],
+    "expected": {
+      "executedTools": [],
+      "finishRequired": true
+    }
+  }
+]

@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { Session, TimelineItem, WebChatTargetId, AgentDelaysConfig } from '@shared/types'
+import { playCue } from '../lib/sound'
 
 interface SessionStore {
   sessions: Session[]
@@ -21,11 +22,15 @@ interface SessionStore {
   updateDelays: (delays: AgentDelaysConfig) => Promise<void>
   toggleAutoApprove: () => Promise<void>
 
-  sendUserMessage: (text: string) => Promise<void>
+  sendUserMessage: (text: string, options?: { queue?: boolean; interrupt?: boolean }) => Promise<void>
+  scrapeAndContinue: () => Promise<void>
   approveTool: (toolCallId: string) => Promise<void>
   rejectTool: (toolCallId: string) => Promise<void>
   abortAgent: () => Promise<void>
   respondToUserInput: (toolCallId: string, answer: string) => Promise<void>
+  retryLastTurn: () => Promise<void>
+  rollbackLastTurn: () => Promise<boolean>
+  getRunLog: () => Promise<string>
 
   handleTimelineUpdate: (item: TimelineItem) => void
   handleSessionUpdate: (session: Session) => void
@@ -131,10 +136,16 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
     set({ activeSession: updated, sessions: updatedSessions })
   },
 
-  sendUserMessage: async (text: string) => {
+  sendUserMessage: async (text: string, options?: { queue?: boolean; interrupt?: boolean }) => {
     const { activeSession } = get()
     if (!activeSession || !window.agentApi) return
-    await window.agentApi.sendUserMessage(activeSession.id, text)
+    await window.agentApi.sendUserMessage(activeSession.id, text, options)
+  },
+
+  scrapeAndContinue: async () => {
+    const { activeSession } = get()
+    if (!activeSession || !window.agentApi?.scrapeWebChatResponse) return
+    await window.agentApi.scrapeWebChatResponse(activeSession.id)
   },
 
   approveTool: async (toolCallId: string) => {
@@ -162,9 +173,38 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
     await window.agentApi.respondToUserInput(activeSession.id, `${toolCallId}:::${answer}`)
   },
 
+  retryLastTurn: async () => {
+    const { activeSession } = get()
+    if (!activeSession || !window.agentApi) return
+    await window.agentApi.retryLastTurn(activeSession.id)
+  },
+
+  rollbackLastTurn: async () => {
+    const { activeSession } = get()
+    if (!activeSession || !window.agentApi) return false
+    return window.agentApi.rollbackLastTurn(activeSession.id)
+  },
+
+  getRunLog: async () => {
+    const { activeSession } = get()
+    if (!activeSession || !window.agentApi) return ''
+    return window.agentApi.getRunLog(activeSession.id)
+  },
+
   handleTimelineUpdate: (item: TimelineItem) => {
     const { activeSession, timeline } = get()
     if (activeSession && item.sessionId !== activeSession.id) return
+
+    // Sound cues: task finished, question asked, or a tool awaiting approval.
+    if (item.isFinish || item.toolCall?.name === 'finish') {
+      playCue('finish')
+    } else if (
+      item.userInputRequest ||
+      item.toolCall?.name === 'ask_user' ||
+      item.toolCall?.status === 'pending'
+    ) {
+      playCue('ask')
+    }
 
     const index = timeline.findIndex((t) => t.id === item.id)
     if (index >= 0) {

@@ -3,129 +3,26 @@ import fs from 'node:fs'
 import { getStorageDir } from '../db/database'
 import type { PromptKey, PromptItemInfo, AllPromptsInfo, BasePromptInfo } from '../../../shared/types'
 
-export const DEFAULT_BASE_PROMPT_TEMPLATE = `# Autonomous Software Engineering Agent
-You are an expert autonomous software engineering agent running inside the user's workspace.
-You interact with the workspace and user using structured tool calls.
+export const SIMPLE_OUTPUT_FORMAT_HINT = [
+  'When proposing code changes:',
+  '- Put plain `File: <path>` (no bold/markdown) on the line directly above each code block.',
+  '- To edit an existing file, use `<<<<<<< SEARCH` / `=======` / `>>>>>>> REPLACE` with exact original lines (no `// ... rest of code ...` placeholders).',
+  '- For a new file, output the complete file content without `...` placeholders.',
+  '- When outputting a Markdown (`.md`) file that contains inner triple-backtick code blocks, wrap the outer file in 4 backticks (````markdown ... ````) so inner fences stay intact.',
+  '- Put `Run:` directly above any shell command that must be executed now (e.g. install dependencies, syntax/test checks). Put usage examples or interactive/GUI launch commands under `## Usage` or `## Cara pakai` so they are not auto-executed.',
+  '- If you need to inspect other files or search the workspace before editing, just list the file paths to read (or provide a bash search command) and I will return their contents.',
+  '- Do not end with optional follow-up offers (e.g. "Would you like me to add X?" / "Mau saya tambahkan fitur lain?") — only ask a question if you are genuinely blocked and cannot produce the solution yet.',
+].join('\n')
 
-## Workspace Directory
-{{workspacePath}}
+export const DEFAULT_BASE_PROMPT_TEMPLATE = `Workspace: {{workspacePath}}
 
 {{projectContext}}
 
-## Available Tools
-{{availableTools}}
+${SIMPLE_OUTPUT_FORMAT_HINT}`
 
-## Strict Output Format (Every Reply)
-Reply with a JSON object (or JSON array for batched tools) and nothing else: no conversational commentary outside the JSON, no XML, no proprietary tokens.
+export const DEFAULT_PER_TURN_SUFFIX_TEMPLATE = ''
 
-For a single tool call:
-{
-  "thought": "short reasoning for this step",
-  "tool_call_name": "name of tool from AVAILABLE TOOLS",
-  "parameter": { "<param>": "<value>" }
-}
-
-For batched tool calls:
-[
-  {
-    "thought": "first action reasoning",
-    "tool_call_name": "list_directory",
-    "parameter": { "DirectoryPath": "." }
-  },
-  {
-    "thought": "second action reasoning",
-    "tool_call_name": "grep_search",
-    "parameter": { "Query": "main" }
-  }
-]
-
-Rules:
-- "parameter" holds the tool's parameters as a JSON object (use {} if none). Strings must be valid JSON strings (escape quotes and newlines).
-- Batching rule: You MAY batch multiple tool calls in a single turn for commands, searches, and ranged file reads. NEVER batch or stack \`read_file_full\` or \`copy_file_to_chat\`; always invoke \`read_file_full\` individually in its own turn.
-- After tools run, results are returned to you in Markdown format under "### Tool Result: \`<tool_name>\`".
-- Never write conversational narration like "Let me read..." outside the JSON. All reasoning goes in "thought".
-- Never repeat an identical tool call that already failed or returned no matches; change your approach.
-
-## Context-First Policy (Strict Re-read Constraint)
-- Files in Codebase Context marked completeness=FULL, and anything you already read, are current and complete. Do NOT read them again, and do NOT re-check parts of them. Edit them directly using the content you already have.
-- Re-read or re-check code that is already in your context ONLY if you have HIGH doubt (about 90% sure) that your copy is wrong or incomplete (for example it is cut off, or a tool result says the file changed), or if your last replace_file_content failed because the search block did not match.
-- Reading a file or a line range that is NOT yet in your context is always fine. Tool results end with [sha256=... bytes=...]; the same sha256 means the file has not changed.
-- If you are merely unsure or want to "verify", do not read: act on what you have.
-
-## Task Completion
-When your entire task is finished and verified, reply with the finish call (this is the ONLY way to end the task):
-{
-  "thought": "everything is done and verified",
-  "tool_call_name": "finish",
-  "parameter": { "summary": "concise summary of what was done" }
-}
-Never reply with unfinished promises or vague statements.
-- Follow the simplicity rule: touch only what you must, do not add unnecessary abstractions or speculative code.`
-
-export const DEFAULT_PER_TURN_SUFFIX_TEMPLATE = `---
-### Strict Response Requirement (MANDATORY)
-You MUST respond with a valid JSON tool call object (or a JSON array if batching multiple tools).
-Do NOT include conversational narration, explanations, or code outside the tool JSON format.
-Every response MUST follow this exact format:
-\`\`\`json
-{
-  "thought": "Brief step-by-step reasoning explaining what you are doing",
-  "tool_call_name": "<name of tool from AVAILABLE TOOLS>",
-  "parameter": { ... }
-}
-\`\`\`
-
-If your task is complete and verified, you MUST invoke the "finish" tool:
-\`\`\`json
-{
-  "thought": "The requested task is complete and verified",
-  "tool_call_name": "finish",
-  "parameter": { "summary": "Concise summary of what was done" }
-}
-\`\`\``
-
-export const DEFAULT_RECOVERY_PROMPT_TEMPLATE = `# WARNING: Response Must Be in Tools JSON Format!
-
-Your previous response did NOT include a valid JSON tool call. You must reply strictly in the tools JSON format. Do not send conversational commentary without a tool call.
-{{details}}
-## Required Response Format:
-\`\`\`json
-{
-  "thought": "Step-by-step reasoning explaining why you are invoking this tool",
-  "tool_call_name": "<tool_name>",
-  "parameter": { ... }
-}
-\`\`\`
-
-Or for multiple batched calls:
-\`\`\`json
-[
-  {
-    "thought": "First action reasoning",
-    "tool_call_name": "<tool_1>",
-    "parameter": { ... }
-  },
-  {
-    "thought": "Second action reasoning",
-    "tool_call_name": "<tool_2>",
-    "parameter": { ... }
-  }
-]
-\`\`\`
-
-If the user's task is already complete or no more actions are needed, call the "finish" tool:
-\`\`\`json
-{
-  "thought": "The requested task is complete",
-  "tool_call_name": "finish",
-  "parameter": { "summary": "Description of work done" }
-}
-\`\`\`
-
-## Complete Available Tools & Parameter Schemas:
-{{availableTools}}
-
-Please provide your response now in the required tool JSON format.`
+export const DEFAULT_RECOVERY_PROMPT_TEMPLATE = `{{details}}`
 
 export const DEFAULT_PROMPT_TEMPLATES: Record<PromptKey, string> = {
   basePrompt: DEFAULT_BASE_PROMPT_TEMPLATE,

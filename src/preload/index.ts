@@ -1,6 +1,19 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { IPC_CHANNELS } from '@shared/ipc-channels'
-import type { AgentApi, Session, TimelineItem, WebChatTargetId, WebChatTargetInfo, WorkspaceFileChange, PromptKey } from '@shared/types'
+import type {
+  AgentApi,
+  Session,
+  TimelineItem,
+  WebChatTargetId,
+  WebChatTargetInfo,
+  WebChatDockSyncPayload,
+  ClickRole,
+  WorkspaceFileChange,
+  PromptKey,
+  SkillScope,
+  SkillInstallRequest,
+  InterventionRequest,
+} from '@shared/types'
 
 const agentApi: AgentApi = {
   getSessions: () => ipcRenderer.invoke(IPC_CHANNELS.GET_SESSIONS),
@@ -16,9 +29,24 @@ const agentApi: AgentApi = {
     ipcRenderer.invoke(IPC_CHANNELS.OPEN_TARGET_WINDOW, targetId),
   setTargetActive: (targetId: WebChatTargetId) =>
     ipcRenderer.invoke(IPC_CHANNELS.SET_TARGET_ACTIVE, targetId),
+  syncWebChatDock: (payload: WebChatDockSyncPayload) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SYNC_WEB_CHAT_DOCK, payload),
 
-  sendUserMessage: (sessionId: string, text: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.SEND_USER_MESSAGE, sessionId, text),
+  sendUserMessage: (
+    sessionId: string,
+    text: string,
+    options?: { queue?: boolean; interrupt?: boolean },
+  ) => ipcRenderer.invoke(IPC_CHANNELS.SEND_USER_MESSAGE, sessionId, text, options),
+  scrapeWebChatResponse: (sessionId: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SCRAPE_WEB_CHAT_RESPONSE, sessionId),
+  getClickTargets: (targetId: WebChatTargetId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.GET_CLICK_TARGETS, targetId),
+  pickClickTarget: (targetId: WebChatTargetId, role: ClickRole) =>
+    ipcRenderer.invoke(IPC_CHANNELS.PICK_CLICK_TARGET, targetId, role),
+  setClickTarget: (targetId: WebChatTargetId, role: ClickRole, x: number, y: number) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SET_CLICK_TARGET, targetId, role, x, y),
+  clearClickTarget: (targetId: WebChatTargetId, role: ClickRole) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CLEAR_CLICK_TARGET, targetId, role),
   approveToolCall: (sessionId: string, toolCallId: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.APPROVE_TOOL_CALL, sessionId, toolCallId),
   rejectToolCall: (sessionId: string, toolCallId: string, reason?: string) =>
@@ -26,6 +54,13 @@ const agentApi: AgentApi = {
   respondToUserInput: (sessionId: string, response: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.RESPOND_TO_USER_INPUT, sessionId, response),
   abortAgent: (sessionId: string) => ipcRenderer.invoke(IPC_CHANNELS.ABORT_AGENT, sessionId),
+  retryLastTurn: (sessionId: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.RETRY_LAST_TURN, sessionId),
+  rollbackTurn: (sessionId: string, turnIndex: number) =>
+    ipcRenderer.invoke(IPC_CHANNELS.ROLLBACK_TURN, sessionId, turnIndex),
+  rollbackLastTurn: (sessionId: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.ROLLBACK_LAST_TURN, sessionId),
+  getRunLog: (sessionId: string) => ipcRenderer.invoke(IPC_CHANNELS.GET_RUN_LOG, sessionId),
 
   selectWorkspaceFolder: () => ipcRenderer.invoke(IPC_CHANNELS.SELECT_WORKSPACE_FOLDER),
   getWorkspaceTree: (dirPath?: string) => ipcRenderer.invoke(IPC_CHANNELS.GET_WORKSPACE_TREE, dirPath),
@@ -80,6 +115,28 @@ const agentApi: AgentApi = {
   resetBasePrompt: () =>
     ipcRenderer.invoke(IPC_CHANNELS.RESET_BASE_PROMPT),
 
+  // Skills Management
+  getSkills: (workspacePath?: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.GET_SKILLS, workspacePath),
+  getSkillContent: (skillId: string, workspacePath?: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.GET_SKILL_CONTENT, skillId, workspacePath),
+  toggleSkill: (skillId: string, enabled: boolean, workspacePath?: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.TOGGLE_SKILL, skillId, enabled, workspacePath),
+  toggleAllSkills: (enabled: boolean, workspacePath?: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.TOGGLE_ALL_SKILLS, enabled, workspacePath),
+  installSkill: (req: SkillInstallRequest, workspacePath?: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.INSTALL_SKILL, req, workspacePath),
+  deleteSkill: (skillId: string, workspacePath?: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.DELETE_SKILL, skillId, workspacePath),
+  openSkillsFolder: (scope: SkillScope, workspacePath?: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.OPEN_SKILLS_FOLDER, scope, workspacePath),
+  pickLocalSkillDirectory: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.PICK_LOCAL_SKILL_DIRECTORY),
+
+  // Interventions
+  dismissIntervention: (id: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.DISMISS_INTERVENTION, id),
+
   onTimelineUpdate: (callback: (item: TimelineItem) => void) => {
     const handler = (_event: any, item: TimelineItem) => callback(item)
     ipcRenderer.on(IPC_CHANNELS.EVENT_TIMELINE_UPDATE, handler)
@@ -104,6 +161,16 @@ const agentApi: AgentApi = {
     const handler = (_event: any, data: { sessionId: string; status: Session['status'] }) => callback(data)
     ipcRenderer.on(IPC_CHANNELS.EVENT_AGENT_STATUS_CHANGE, handler)
     return () => ipcRenderer.removeListener(IPC_CHANNELS.EVENT_AGENT_STATUS_CHANGE, handler)
+  },
+  onInterventionNeeded: (callback: (request: InterventionRequest) => void) => {
+    const handler = (_event: any, request: InterventionRequest) => callback(request)
+    ipcRenderer.on(IPC_CHANNELS.EVENT_INTERVENTION_NEEDED, handler)
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.EVENT_INTERVENTION_NEEDED, handler)
+  },
+  onWebChatDockReveal: (callback: (targetId: WebChatTargetId) => void) => {
+    const handler = (_event: any, targetId: WebChatTargetId) => callback(targetId)
+    ipcRenderer.on(IPC_CHANNELS.EVENT_WEB_CHAT_DOCK_REVEAL, handler)
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.EVENT_WEB_CHAT_DOCK_REVEAL, handler)
   },
 }
 

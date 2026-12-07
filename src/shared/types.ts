@@ -1,6 +1,31 @@
-export type WebChatTargetId = 'deepseek' | 'qwen' | 'glm'
+export type WebChatTargetId = 'deepseek' | 'qwen' | 'glm' | 'chatgpt' | 'gemini'
+
+/** Coordinate-click roles saved per web-chat profile. */
+export type ClickRole = 'input' | 'send' | 'copy' | 'stop' | 'continue'
+
+export interface ClickTarget {
+  /** Window-content coordinates captured inside the web chat window. */
+  x: number
+  y: number
+  updatedAt: number
+}
+
+export type ClickTargetMap = Partial<Record<WebChatTargetId, Partial<Record<ClickRole, ClickTarget>>>>
 
 export type WebChatStatus = 'idle' | 'working' | 'paused' | 'error' | 'disconnected'
+
+export interface WebChatDockBounds {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface WebChatDockSyncPayload {
+  visible: boolean
+  targetId?: WebChatTargetId | null
+  bounds?: WebChatDockBounds | null
+}
 
 export interface WebChatTargetInfo {
   id: WebChatTargetId
@@ -16,6 +41,12 @@ export interface WebChatSendResult {
   ok: boolean
   text?: string
   error?: string
+  wasStopped?: boolean
+  continueClickCount?: number
+  diagnostic?: 'partial' | 'empty' | 'stale' | 'transport'
+  /** The send cannot proceed without a human (login, captcha, paused generation). */
+  needsIntervention?: boolean
+  interventionType?: InterventionType
 }
 
 export interface WebChatResponsePushedPayload {
@@ -25,6 +56,22 @@ export interface WebChatResponsePushedPayload {
 }
 
 export type ToolApprovalStatus = 'auto_approved' | 'pending' | 'approved' | 'rejected'
+
+export type InterventionType =
+  | 'continue_needed'
+  | 'server_busy'
+  | 'generation_stalled'
+  | 'login_required'
+
+export interface InterventionRequest {
+  id: string
+  targetId: WebChatTargetId
+  type: InterventionType
+  title: string
+  message: string
+  timestamp: number
+  sessionId?: string
+}
 
 export interface ToolCall {
   id: string
@@ -40,6 +87,14 @@ export interface ToolResult {
   isError?: boolean
   diffPreview?: string
   exitCode?: number
+  /** Machine-readable error category, e.g. `invalid_args` or `sensitive_path`. */
+  errorCode?: string
+  /** True when the output was clipped to a budget. */
+  truncated?: boolean
+  /** Actionable next step for the model. */
+  hint?: string
+  /** Tools that are valid next actions after this result. */
+  nextAllowed?: string[]
 }
 
 export interface ThinkingBlock {
@@ -94,6 +149,7 @@ export interface CustomToolsConfig {
   enableRunCommand: boolean
   enableFileMutation: boolean
   enablePostWriteCheck?: boolean
+  enableSkills?: boolean
 }
 
 export const DEFAULT_CUSTOM_TOOLS_CONFIG: CustomToolsConfig = {
@@ -102,6 +158,7 @@ export const DEFAULT_CUSTOM_TOOLS_CONFIG: CustomToolsConfig = {
   enableFullFile: true,
   enableRunCommand: true,
   enableFileMutation: true,
+  enableSkills: true,
 }
 
 export interface TimelineItem {
@@ -111,6 +168,14 @@ export interface TimelineItem {
   content?: string
   thinking?: ThinkingBlock
   isFinish?: boolean
+  /** Raw provider text retained when a turn failed to parse (diagnostics). */
+  rawResponse?: string
+  verification?: {
+    status: 'passed' | 'failed' | 'not_run'
+    summary: string
+    /** Bounded diff/status produced just before finish. */
+    selfReview?: string
+  }
   toolCall?: {
     id: string
     name: string
@@ -162,6 +227,32 @@ export interface Session {
   status: 'idle' | 'running' | 'paused' | 'error'
   customTools?: CustomToolsConfig
   delays?: AgentDelaysConfig
+  /** Ordered providers to try when the active one reports a transport failure. */
+  fallbackTargets?: WebChatTargetId[]
+}
+
+export interface RunTodo {
+  text: string
+  status: 'pending' | 'in_progress' | 'done'
+}
+
+/**
+ * Durable, model-independent run state. The web chat page is the model's
+ * context; this is *our* authoritative state and survives restarts.
+ */
+export interface RunState {
+  sessionId: string
+  task: string
+  todo: RunTodo[]
+  facts: string[]
+  filesRead: { path: string; sha?: string }[]
+  filesModified: string[]
+  commands: { command: string; exitCode?: number }[]
+  openErrors: string[]
+  nextStep: string
+  turn: number
+  status: 'idle' | 'running' | 'paused' | 'done'
+  updatedAt: number
 }
 
 export interface WorkspaceFileChange {
@@ -247,6 +338,30 @@ export interface BasePromptInfo {
   isCustom: boolean
 }
 
+export type SkillScope = 'workspace' | 'claude-global' | 'app-global' | 'claude-plugin'
+
+export interface AgentSkill {
+  id: string
+  name: string
+  description: string
+  path: string
+  dirPath: string
+  scope: SkillScope
+  enabled: boolean
+  hasScripts: boolean
+  content?: string
+}
+
+export interface SkillInstallRequest {
+  sourceType: 'git' | 'local-folder' | 'create'
+  gitUrl?: string
+  localPath?: string
+  name?: string
+  description?: string
+  content?: string
+  targetScope: 'app-global' | 'workspace'
+}
+
 export interface AgentApi {
   // Session management
   getSessions: () => Promise<Session[]>
@@ -261,11 +376,26 @@ export interface AgentApi {
   setTargetActive: (targetId: WebChatTargetId) => Promise<boolean>
 
   // Agent execution
-  sendUserMessage: (sessionId: string, text: string) => Promise<void>
+  sendUserMessage: (
+    sessionId: string,
+    text: string,
+    options?: { queue?: boolean; interrupt?: boolean },
+  ) => Promise<void>
+  scrapeWebChatResponse: (sessionId: string) => Promise<WebChatSendResult>
+
+  // Coordinate click targets (per web-chat profile)
+  getClickTargets: (targetId: WebChatTargetId) => Promise<Partial<Record<ClickRole, ClickTarget>>>
+  pickClickTarget: (targetId: WebChatTargetId, role: ClickRole) => Promise<ClickTarget | null>
+  setClickTarget: (targetId: WebChatTargetId, role: ClickRole, x: number, y: number) => Promise<ClickTarget>
+  clearClickTarget: (targetId: WebChatTargetId, role: ClickRole) => Promise<void>
   approveToolCall: (sessionId: string, toolCallId: string) => Promise<void>
   rejectToolCall: (sessionId: string, toolCallId: string, reason?: string) => Promise<void>
   respondToUserInput: (sessionId: string, response: string) => Promise<void>
   abortAgent: (sessionId: string) => Promise<void>
+  retryLastTurn: (sessionId: string) => Promise<boolean>
+  rollbackTurn: (sessionId: string, turnIndex: number) => Promise<boolean>
+  rollbackLastTurn: (sessionId: string) => Promise<boolean>
+  getRunLog: (sessionId: string) => Promise<string>
 
   // Workspace
   selectWorkspaceFolder: () => Promise<string | null>
@@ -304,12 +434,30 @@ export interface AgentApi {
   saveBasePrompt: (prompt: string) => Promise<BasePromptInfo>
   resetBasePrompt: () => Promise<BasePromptInfo>
 
+  // Skills Management
+  getSkills: (workspacePath?: string) => Promise<AgentSkill[]>
+  getSkillContent: (skillId: string, workspacePath?: string) => Promise<string>
+  toggleSkill: (skillId: string, enabled: boolean, workspacePath?: string) => Promise<AgentSkill[]>
+  toggleAllSkills: (enabled: boolean, workspacePath?: string) => Promise<AgentSkill[]>
+  installSkill: (req: SkillInstallRequest, workspacePath?: string) => Promise<AgentSkill>
+  deleteSkill: (skillId: string, workspacePath?: string) => Promise<boolean>
+  openSkillsFolder: (scope: SkillScope, workspacePath?: string) => Promise<boolean>
+  pickLocalSkillDirectory: () => Promise<string | null>
+
+  // Interventions
+  dismissIntervention: (id: string) => Promise<boolean>
+
+  // Docked Web Chat View
+  syncWebChatDock: (payload: WebChatDockSyncPayload) => Promise<void>
+
   // Events / Listeners
   onTimelineUpdate: (callback: (item: TimelineItem) => void) => () => void
   onSessionUpdate: (callback: (session: Session) => void) => () => void
   onTargetStatusUpdate: (callback: (info: WebChatTargetInfo) => void) => () => void
   onTerminalChunk: (callback: (data: { toolCallId: string; chunk: string }) => void) => () => void
   onAgentStatusChange: (callback: (data: { sessionId: string; status: Session['status'] }) => void) => () => void
+  onInterventionNeeded: (callback: (request: InterventionRequest) => void) => () => void
+  onWebChatDockReveal: (callback: (targetId: WebChatTargetId) => void) => () => void
 }
 
 declare global {
@@ -317,4 +465,3 @@ declare global {
     agentApi: AgentApi
   }
 }
-

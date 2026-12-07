@@ -13,7 +13,9 @@ export const ThinkingCard: React.FC<ThinkingCardProps> = ({ thinking }) => {
     <div className="rounded border border-[#2c3038] bg-[#1e2127] my-2 overflow-hidden text-xs">
       <button
         onClick={() => setIsExpanded(!isExpanded)}
-        className="w-full flex items-center justify-between px-3 py-1.5 bg-[#16181d] hover:bg-[#2a2f38] text-sky-300 font-medium transition cursor-pointer select-none"
+        aria-expanded={isExpanded}
+        aria-label="Toggle agent thought process"
+        className="w-full flex items-center justify-between px-3 py-1.5 bg-[#16181d] hover:bg-[#2a2f38] text-sky-300 font-medium transition cursor-pointer select-none focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none"
       >
         <div className="flex items-center gap-1.5">
           <Brain size={13} className="text-sky-400" />

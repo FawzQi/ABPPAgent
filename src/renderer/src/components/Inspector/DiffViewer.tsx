@@ -118,7 +118,7 @@ export const DiffViewer: React.FC = () => {
   }
 
   return (
-    <div className="flex-1 flex items-center justify-center text-xs text-slate-500 p-4 text-center">
+    <div className="flex-1 flex items-center justify-center text-xs text-slate-400 p-4 text-center">
       Select a file in Source Control to inspect before/after diff
     </div>
   )

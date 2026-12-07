@@ -10,6 +10,8 @@ export const IPC_CHANNELS = {
   GET_TARGETS: 'agent:get-targets',
   OPEN_TARGET_WINDOW: 'agent:open-target-window',
   SET_TARGET_ACTIVE: 'agent:set-target-active',
+  SYNC_WEB_CHAT_DOCK: 'agent:sync-web-chat-dock',
+  EVENT_WEB_CHAT_DOCK_REVEAL: 'agent:event-web-chat-dock-reveal',
 
   // Execution
   SEND_USER_MESSAGE: 'agent:send-user-message',
@@ -17,6 +19,10 @@ export const IPC_CHANNELS = {
   REJECT_TOOL_CALL: 'agent:reject-tool-call',
   RESPOND_TO_USER_INPUT: 'agent:respond-to-user-input',
   ABORT_AGENT: 'agent:abort-agent',
+  RETRY_LAST_TURN: 'agent:retry-last-turn',
+  ROLLBACK_TURN: 'agent:rollback-turn',
+  ROLLBACK_LAST_TURN: 'agent:rollback-last-turn',
+  GET_RUN_LOG: 'agent:get-run-log',
 
   // Workspace
   SELECT_WORKSPACE_FOLDER: 'agent:select-workspace-folder',
@@ -55,10 +61,29 @@ export const IPC_CHANNELS = {
   SAVE_BASE_PROMPT: 'agent:save-base-prompt',
   RESET_BASE_PROMPT: 'agent:reset-base-prompt',
 
+  // Skills Management
+  GET_SKILLS: 'agent:get-skills',
+  GET_SKILL_CONTENT: 'agent:get-skill-content',
+  TOGGLE_SKILL: 'agent:toggle-skill',
+  TOGGLE_ALL_SKILLS: 'agent:toggle-all-skills',
+  INSTALL_SKILL: 'agent:install-skill',
+  DELETE_SKILL: 'agent:delete-skill',
+  OPEN_SKILLS_FOLDER: 'agent:open-skills-folder',
+  PICK_LOCAL_SKILL_DIRECTORY: 'agent:pick-local-skill-directory',
+
+  // Interventions
+  DISMISS_INTERVENTION: 'agent:dismiss-intervention',
+  SCRAPE_WEB_CHAT_RESPONSE: 'agent:scrape-web-chat-response',
+  GET_CLICK_TARGETS: 'agent:get-click-targets',
+  PICK_CLICK_TARGET: 'agent:pick-click-target',
+  SET_CLICK_TARGET: 'agent:set-click-target',
+  CLEAR_CLICK_TARGET: 'agent:clear-click-target',
+
   // Push Events (Main -> Renderer)
   EVENT_TIMELINE_UPDATE: 'agent-event:timeline-update',
   EVENT_SESSION_UPDATE: 'agent-event:session-update',
   EVENT_TARGET_STATUS_UPDATE: 'agent-event:target-status-update',
   EVENT_TERMINAL_CHUNK: 'agent-event:terminal-chunk',
   EVENT_AGENT_STATUS_CHANGE: 'agent-event:status-change',
+  EVENT_INTERVENTION_NEEDED: 'agent-event:intervention-needed',
 } as const

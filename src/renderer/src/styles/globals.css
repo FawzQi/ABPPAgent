@@ -43,4 +43,20 @@
   ::-webkit-scrollbar-thumb:hover {
     background: #4a515c;
   }
+
+  :focus-visible {
+    outline: 2px solid #0284c7;
+    outline-offset: 1px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-spin,
+  .animate-pulse,
+  .animate-in {
+    animation: none !important;
+  }
+  * {
+    scroll-behavior: auto !important;
+  }
 }

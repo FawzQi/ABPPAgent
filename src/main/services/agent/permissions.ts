@@ -1,5 +1,6 @@
 import type { ToolCall, CustomToolsConfig } from '@shared/types'
 import { DEFAULT_CUSTOM_TOOLS_CONFIG } from '@shared/types'
+import { isMutatingTool, isReadOnlyCommand } from './tool-policy'
 
 export interface PermissionCheckResult {
   requiresApproval: boolean
@@ -9,7 +10,8 @@ export interface PermissionCheckResult {
 }
 
 const DESTRUCTIVE_COMMAND_PATTERNS = [
-  /\brm\s+-[rf]{1,2}\s+(\/|~|\$HOME|\.\.)/i,
+  /\brm\s+-[rf]{1,2}\s+(\*|\.|\/|~|\$HOME|\.\.)/i,
+  /\bgit\s+clean\s+-[fdx]{2,4}\b/i,
   /\bmkfs\b/i,
   /\bdd\s+if=/i,
   /\bshutdown\b/i,
@@ -25,9 +27,30 @@ export class PermissionGateway {
   static evaluate(
     toolCall: ToolCall,
     autoApproveMode: boolean = false,
-    customTools: CustomToolsConfig = DEFAULT_CUSTOM_TOOLS_CONFIG
+    customTools: CustomToolsConfig = DEFAULT_CUSTOM_TOOLS_CONFIG,
+    isPlanMode: boolean = false
   ): PermissionCheckResult {
     const { name, arguments: args } = toolCall
+
+    // 0. Plan Mode restrictions (Read-only research phase)
+    if (isPlanMode) {
+      if (isMutatingTool(name)) {
+        return {
+          requiresApproval: false,
+          isDangerous: false,
+          isDisabled: true,
+          reason: 'Plan Mode Active: File mutations are disabled during planning. Outline your plan and invoke finish or ask_user.',
+        }
+      }
+      if (name === 'run_command' && !isReadOnlyCommand(String(args.CommandLine || ''))) {
+        return {
+          requiresApproval: false,
+          isDangerous: false,
+          isDisabled: true,
+          reason: 'Plan Mode Active: only read-only shell commands are allowed (git status/diff/log, ls, cat, grep, rg, wc, head, tail, find without -delete).',
+        }
+      }
+    }
 
     // 1. Tool enablement checks
     if (name === 'run_command' && !customTools.enableRunCommand) {
@@ -45,6 +68,9 @@ export class PermissionGateway {
     if (name === 'grep_search' && !customTools.enableGrep) {
       return { requiresApproval: false, isDangerous: false, isDisabled: true, reason: 'Grep search tool is disabled.' }
     }
+    if (name === 'read_skill' && customTools.enableSkills === false) {
+      return { requiresApproval: false, isDangerous: false, isDisabled: true, reason: 'Skills integration is disabled in Custom Tools settings.' }
+    }
 
     // 2. Safe read-only operations
     if (
@@ -54,7 +80,9 @@ export class PermissionGateway {
       name === 'list_directory' ||
       name === 'gitnexus_query' ||
       name === 'gitnexus_context' ||
-      name === 'grep_search'
+      name === 'grep_search' ||
+      name === 'read_skill' ||
+      name === 'check_capabilities'
     ) {
       return { requiresApproval: false, isDangerous: false }
     }

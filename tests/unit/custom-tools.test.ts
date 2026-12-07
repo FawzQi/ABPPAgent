@@ -31,4 +31,26 @@ describe('CustomToolsService', () => {
     expect(res.isError).toBe(false)
     expect(res.output).toContain('package.json')
   })
+
+  it('excludes node_modules and .git in grep_search by default', async () => {
+    const repoRoot = path.resolve(__dirname, '../..')
+    const res = await CustomToolsService.grepSearch('test_call_5', repoRoot, 'describe', '.')
+    expect(res.isError).toBe(false)
+    // Results should NOT include any node_modules paths
+    expect(res.output).not.toContain('node_modules/')
+  })
+
+  it('inspects workspace directory, tools, and skills with checkCapabilities', () => {
+    const repoRoot = path.resolve(__dirname, '../..')
+    const res = CustomToolsService.checkCapabilities('test_call_6', repoRoot)
+    expect(res.isError).toBe(false)
+    expect(res.name).toBe('check_capabilities')
+    expect(res.output).toContain('## Workspace Directory')
+    expect(res.output).toContain(repoRoot)
+    expect(res.output).toContain('## Active Tools & Schemas')
+    expect(res.output).toContain('run_command')
+    expect(res.output).toContain('read_file')
+    expect(res.output).toContain('check_capabilities')
+    expect(res.output).toContain('## Discovered Skills')
+  })
 })

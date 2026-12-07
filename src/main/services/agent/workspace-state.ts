@@ -3,47 +3,136 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import type { ToolCall } from '@shared/types'
+import { getRequiredParameters } from './parser'
+import { isSensitivePath } from './sensitive'
+import { TOOL_REGISTRY } from '../tools/registry'
 
-const PATH_KEYS = ['AbsolutePath', 'TargetFile', 'DirectoryPath', 'Cwd'] as const
+/** Path-bearing parameters, per tool. Single-sourced from the tool registry. */
+const PATH_ARGS_BY_TOOL: Record<string, readonly string[]> = Object.fromEntries(
+  TOOL_REGISTRY.filter((tool) => tool.pathArgs.length > 0).map((tool) => [
+    tool.name,
+    tool.pathArgs,
+  ]),
+)
 
-const REQUIRED: Record<string, string[]> = {
-  run_command: ['CommandLine'],
-  read_file: ['AbsolutePath'],
-  read_file_full: ['AbsolutePath'],
-  copy_file_to_chat: ['AbsolutePath'],
-  write_file: ['TargetFile', 'CodeContent'],
-  replace_file_content: ['TargetFile', 'TargetContent', 'ReplacementContent'],
-  grep_search: ['Query'],
-  gitnexus_query: ['Query'],
-  gitnexus_context: ['Target'],
-  ask_user: ['Question'],
+const READ_TOOLS = new Set(['read_file', 'read_file_full', 'copy_file_to_chat'])
+
+function stripMarkdownLink(value: string): string {
+  return value.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+}
+
+/**
+ * Resolve a path inside the workspace, following symlinks for the existing
+ * portion. Returns an error when the resolved target escapes the real
+ * workspace root.
+ */
+function resolveInsideWorkspace(
+  workspace: string,
+  value: string,
+): { abs: string; error?: 'outside' | 'symlink-outside' } {
+  const abs = path.resolve(workspace, value)
+  const rel = path.relative(workspace, abs)
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    return { abs, error: 'outside' }
+  }
+
+  try {
+    const realWorkspace = fs.realpathSync.native(workspace)
+    let probe = abs
+    // Walk up to the nearest existing ancestor for new files.
+    while (!fs.existsSync(probe)) {
+      const parent = path.dirname(probe)
+      if (parent === probe) break
+      probe = parent
+    }
+    const realProbe = fs.existsSync(probe) ? fs.realpathSync.native(probe) : probe
+    const realRel = path.relative(realWorkspace, realProbe)
+    if (realRel.startsWith('..') || path.isAbsolute(realRel)) {
+      return { abs, error: 'symlink-outside' }
+    }
+  } catch {
+    // If the workspace itself cannot be resolved (unusual), fall back to the
+    // lexical containment check above.
+  }
+
+  return { abs }
 }
 
 /**
  * Tool gate: checks required args, strips markdown-link wrappers from path args,
- * rejects non-filesystem paths and paths outside the workspace, and rewrites
- * path args to absolute. Returns an error string, or null when the call is valid.
+ * rejects non-filesystem paths, workspace escapes, symlink escapes, sensitive
+ * credential files, and options masquerading as arguments. Rewrites path args
+ * to absolute. Returns an error string, or null when the call is valid.
  */
 export function validateCall(call: ToolCall, workspace: string): string | null {
   const args = call.arguments ?? (call.arguments = {})
-  const missing = (REQUIRED[call.name] ?? []).filter((k) => args[k] == null)
+  const missing = getRequiredParameters(call.name).filter((k) => args[k] == null)
   if (missing.length) {
     return `Error: invalid_args: ${call.name} is missing ${missing.map((k) => `"${k}"`).join(', ')}.`
   }
-  for (const key of PATH_KEYS) {
-    if (typeof args[key] !== 'string') continue
-    // "/ws/[src/a.ts](https://x/src/a.ts)" -> "/ws/src/a.ts"
-    const p = args[key].replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+
+  const validatePath = (
+    raw: string,
+    label: string,
+  ): { abs?: string; error?: string } => {
+    const p = stripMarkdownLink(raw)
     if (/https?:|`|\]\(/.test(p)) {
-      return `Error: invalid_path: "${args[key]}" is not a filesystem path. Use a plain path like "src/App.tsx" (no URLs or markdown).`
+      return {
+        error: `Error: invalid_path: "${raw}" is not a filesystem path. Use a plain path like "src/App.tsx" (no URLs or markdown).`,
+      }
     }
-    const abs = path.resolve(workspace, p)
-    const rel = path.relative(workspace, abs)
-    if (rel.startsWith('..') || path.isAbsolute(rel)) {
-      return `Error: invalid_path: "${args[key]}" is outside the workspace (${workspace}).`
+    const resolved = resolveInsideWorkspace(workspace, p)
+    if (resolved.error === 'outside') {
+      return { error: `Error: invalid_path: "${raw}" is outside the workspace (${workspace}).` }
     }
-    args[key] = abs
+    if (resolved.error === 'symlink-outside') {
+      return { error: `Error: invalid_path: "${raw}" resolves outside the workspace through a symlink.` }
+    }
+    if (READ_TOOLS.has(call.name) && isSensitivePath(resolved.abs)) {
+      return {
+        error: `Error: sensitive_path: "${raw}" is a credential/secret file and cannot be read by the agent.`,
+      }
+    }
+    return { abs: resolved.abs }
   }
+
+  for (const key of PATH_ARGS_BY_TOOL[call.name] ?? []) {
+    if (typeof args[key] === 'string') {
+      const checked = validatePath(args[key], key)
+      if (checked.error) return checked.error
+      args[key] = checked.abs
+    } else if (Array.isArray(args[key])) {
+      const rewritten: string[] = []
+      for (const value of args[key]) {
+        if (typeof value !== 'string') continue
+        const checked = validatePath(value, key)
+        if (checked.error) return checked.error
+        rewritten.push(checked.abs!)
+      }
+      args[key] = rewritten
+    }
+  }
+
+  // multi_edit carries paths inside its Edits array.
+  if (call.name === 'multi_edit' && Array.isArray(args.Edits)) {
+    for (const edit of args.Edits) {
+      if (!edit || typeof edit !== 'object') continue
+      const raw = edit.TargetFile ?? edit.path ?? edit.file
+      if (typeof raw !== 'string') {
+        return 'Error: invalid_args: each multi_edit entry needs a "TargetFile".'
+      }
+      const checked = validatePath(raw, 'TargetFile')
+      if (checked.error) return checked.error
+      edit.TargetFile = checked.abs
+      delete edit.path
+      delete edit.file
+    }
+  }
+
+  if (call.name === 'grep_search' && /^\s*-/.test(String(args.Query ?? ''))) {
+    return 'Error: invalid_args: grep_search Query must not start with "-".'
+  }
+
   return null
 }
 
@@ -63,6 +152,21 @@ const forFiles = (sessionId: string) => {
   if (!m) known.set(sessionId, (m = new Map()))
   return m
 }
+
+/** Record that the model has the current version of a file. */
+export function recordRead(sessionId: string, abs: string): void {
+  const info = fileInfo(abs)
+  if (!info) return
+  forFiles(sessionId).set(abs, { sha: info.sha, rereads: 0 })
+}
+
+/** True when the model has read the file and it has not changed since. */
+export function hasReadCurrentVersion(sessionId: string, abs: string): boolean {
+  const info = fileInfo(abs)
+  if (!info) return false
+  return forFiles(sessionId).get(abs)?.sha === info.sha
+}
+
 /** Forget a file (after we write it) so the next read is treated as fresh. */
 export function forget(sessionId: string, abs: string): void {
   forFiles(sessionId).delete(abs)

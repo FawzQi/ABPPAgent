@@ -4,6 +4,9 @@ export const glmProfile: WebChatProfile = {
   id: 'glm',
   label: 'GLM (Z.ai)',
   url: 'https://chat.z.ai/',
+  loginUrlPattern: '/(?:sign[_-]?in|login|auth)(?:[/?#]|$)',
+  useCdpInjection: true,
+  submitViaTrustedEnter: true,
   inputSelectors: [
     'textarea#chat-input',
     'textarea.input-scroll',
@@ -104,12 +107,12 @@ export const glmProfile: WebChatProfile = {
   `,
 
   getIsPausedScript: () => `
-    const btns = document.querySelectorAll('button, [role="button"]');
+    const btns = document.querySelectorAll('button, [role="button"], div[class*="button" i], span[class*="button" i]');
     for (const b of btns) {
       if (b.offsetParent === null) continue;
       if (b.disabled || b.getAttribute('aria-disabled') === 'true') continue;
       const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.textContent || '')).trim().toLowerCase();
-      if (/\\b(continue|继续生成|继续)\\b/i.test(label)) return b;
+      if (/\\b(continue|继续生成|继续回答|继续)\\b/i.test(label)) return b;
     }
     return null;
   `,

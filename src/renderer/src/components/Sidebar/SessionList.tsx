@@ -21,7 +21,7 @@ export const SessionList: React.FC = () => {
 
       <div className="overflow-y-auto flex-1 p-2 space-y-1">
         {sessions.length === 0 ? (
-          <div className="text-xs text-slate-500 px-2 py-4 text-center">No active sessions</div>
+          <div className="text-xs text-slate-400 px-2 py-4 text-center">No active sessions</div>
         ) : (
           sessions.map((session) => {
             const isActive = activeSession?.id === session.id

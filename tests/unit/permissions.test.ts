@@ -12,6 +12,15 @@ describe('PermissionGateway', () => {
     const res = PermissionGateway.evaluate(readTool, false)
     expect(res.requiresApproval).toBe(false)
     expect(res.isDangerous).toBe(false)
+
+    const checkCapTool: ToolCall = {
+      id: '1b',
+      name: 'check_capabilities',
+      arguments: {},
+    }
+    const resCap = PermissionGateway.evaluate(checkCapTool, false)
+    expect(resCap.requiresApproval).toBe(false)
+    expect(resCap.isDangerous).toBe(false)
   })
 
   it('requires approval for run_command in interactive mode', () => {
@@ -44,6 +53,24 @@ describe('PermissionGateway', () => {
     const res = PermissionGateway.evaluate(dangerousTool, true)
     expect(res.requiresApproval).toBe(true)
     expect(res.isDangerous).toBe(true)
+
+    const wildcardTool: ToolCall = {
+      id: '4b',
+      name: 'run_command',
+      arguments: { CommandLine: 'rm -rf *' },
+    }
+    const resWildcard = PermissionGateway.evaluate(wildcardTool, true)
+    expect(resWildcard.requiresApproval).toBe(true)
+    expect(resWildcard.isDangerous).toBe(true)
+
+    const gitCleanTool: ToolCall = {
+      id: '4c',
+      name: 'run_command',
+      arguments: { CommandLine: 'git clean -fdx' },
+    }
+    const resGitClean = PermissionGateway.evaluate(gitCleanTool, true)
+    expect(resGitClean.requiresApproval).toBe(true)
+    expect(resGitClean.isDangerous).toBe(true)
   })
 
   it('marks tools as isDisabled when disabled in CustomToolsConfig', () => {

@@ -4,6 +4,8 @@ import {
   appendToolJsonFormatRule,
   buildToolFormatWarningPrompt,
   buildSystemPrompt,
+  formatUserPromptContext,
+  getAvailableToolsList,
 } from '../../src/main/services/agent/prompt'
 import { DEFAULT_CUSTOM_TOOLS_CONFIG } from '../../src/shared/types'
 
@@ -22,19 +24,13 @@ describe('prompt formatting and tools rule helpers', () => {
     expect(tools).toContain('grep_search')
   })
 
-  it('appends mandatory tool JSON format rule to the bottom of any prompt', () => {
+  it('leaves prompt clean with no default per-turn suffix rules', () => {
     const prompt = 'Please implement feature X in the project.'
     const result = appendToolJsonFormatRule(prompt)
 
-    expect(result.startsWith(prompt)).toBe(true)
-    expect(result).toContain('### Strict Response Requirement (MANDATORY)')
-    expect(result).toContain('"tool_call_name": "<name of tool from AVAILABLE TOOLS>"')
-    expect(result).toContain('"tool_call_name": "finish"')
-
-    // Calling it again should not duplicate the rule
-    const duplicated = appendToolJsonFormatRule(result)
-    const matches = duplicated.match(/Strict Response Requirement \(MANDATORY\)/g)
-    expect(matches?.length).toBe(1)
+    expect(result).toBe(prompt)
+    expect(result).not.toContain('"tool_call_name"')
+    expect(result).not.toContain('Reminder:')
   })
 
   it('supports custom per-turn suffix and prevents duplicating custom suffix', () => {
@@ -56,15 +52,10 @@ describe('prompt formatting and tools rule helpers', () => {
     expect(result).toBe('# System Wrapper\nGoal:\nFix bug in login\n\nRule: Output JSON only.')
   })
 
-  it('builds a warning prompt with complete tool list format when LLM fails to reply in tool format', () => {
+  it('builds a minimal recovery prompt without strict format rules', () => {
     const warning = buildToolFormatWarningPrompt(DEFAULT_CUSTOM_TOOLS_CONFIG, 'Response was plain text')
-    expect(warning).toContain('# WARNING: Response Must Be in Tools JSON Format!')
     expect(warning).toContain('Response was plain text')
-    expect(warning).toContain('## Complete Available Tools & Parameter Schemas:')
-    expect(warning).toContain('run_command')
-    expect(warning).toContain('read_file')
-    expect(warning).toContain('write_file')
-    expect(warning).toContain('finish')
+    expect(warning).not.toContain('Tools JSON Format')
   })
 
   it('interpolates custom recovery prompt template with {{details}} and {{availableTools}}', () => {
@@ -88,11 +79,24 @@ Please retry now.`
     expect(warning).not.toContain('{{availableTools}}')
   })
 
-  it('builds system prompt with available tools and strict output format instructions', () => {
+  it('builds minimal context-only prompt with workspace and project context (no role/rules)', () => {
     const sysPrompt = buildSystemPrompt('/data/workspace', '# Context', DEFAULT_CUSTOM_TOOLS_CONFIG)
-    expect(sysPrompt).toContain('/data/workspace')
+    expect(sysPrompt).toContain('Workspace: /data/workspace')
     expect(sysPrompt).toContain('# Context')
-    expect(sysPrompt).toContain('## Available Tools')
-    expect(sysPrompt).toContain('## Strict Output Format (Every Reply)')
+    expect(sysPrompt).not.toContain('You are an expert')
+    expect(sysPrompt).not.toContain('## Strict Output Format')
+  })
+
+  it('includes check_capabilities in getAvailableToolsList', () => {
+    const tools = getAvailableToolsList(DEFAULT_CUSTOM_TOOLS_CONFIG)
+    const checkCap = tools.find((t) => t.includes('check_capabilities'))
+    expect(checkCap).toBeDefined()
+    expect(checkCap).toContain('Inspects the agent\'s active capabilities')
+  })
+
+  it('formats minimal user prompt context with workspace path only', () => {
+    const context = formatUserPromptContext('/data/my-workspace', DEFAULT_CUSTOM_TOOLS_CONFIG, '## Available Skills\n- my-skill')
+    expect(context).toBe('Workspace: /data/my-workspace')
+    expect(context).not.toContain('## Available Tools')
   })
 })

@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { Wrench, CheckCircle, XCircle, Clock, ChevronDown, ChevronRight, HelpCircle } from 'lucide-react'
+import { Wrench, CheckCircle, XCircle, Clock, ChevronDown, ChevronRight, HelpCircle, AlertTriangle } from 'lucide-react'
 import type { TimelineItem } from '@shared/types'
 import { TerminalWidget } from './TerminalWidget'
 import { InlineDiffCard } from './InlineDiffCard'
@@ -23,13 +23,13 @@ export const ToolCard: React.FC<ToolCardProps> = ({ item }) => {
   // 0. Finish Tool Call
   if (name === 'finish') {
     return (
-      <div className="my-2 p-3 rounded-lg border-2 border-emerald-500 bg-emerald-950/25 shadow-lg shadow-emerald-950/40 ring-1 ring-emerald-500/30 text-xs">
-        <div className="flex items-center gap-1.5 pb-2 mb-2 border-b border-emerald-500/30 text-emerald-400 font-semibold text-[11px] tracking-wide uppercase">
-          <CheckCircle size={14} className="text-emerald-400" />
-          <span>Task Finished</span>
+      <div className="my-2 p-3 rounded-lg border border-emerald-500/40 bg-emerald-950/20 text-xs">
+        <div className="flex items-center gap-1.5 pb-1.5 mb-2 border-b border-emerald-500/20 text-emerald-400 font-semibold text-[11px] tracking-wide uppercase">
+          <CheckCircle size={13} className="text-emerald-400" />
+          <span>Execution Complete</span>
         </div>
         {args?.thought && <p className="text-slate-300 italic mb-2">{args.thought}</p>}
-        {result?.output && <div className="text-emerald-200 select-text whitespace-pre-wrap">{result.output}</div>}
+        {result?.output && <div className="text-emerald-200 select-text whitespace-pre-wrap font-mono text-[11px]">{result.output}</div>}
       </div>
     )
   }
@@ -47,17 +47,22 @@ export const ToolCard: React.FC<ToolCardProps> = ({ item }) => {
         />
         {status === 'pending' && (
           <div className="flex items-center justify-between px-3 py-2 bg-amber-950/20 border border-amber-900/30 rounded text-xs">
-            <span className="text-amber-300 font-medium">⚠️ Terminal command requires approval to run</span>
+            <span className="text-amber-300 font-medium flex items-center gap-1.5">
+              <AlertTriangle size={14} className="text-amber-400 shrink-0" />
+              <span>Terminal command requires approval to run</span>
+            </span>
             <div className="flex items-center gap-2">
               <button
                 onClick={() => approveTool(id)}
-                className="bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-1 rounded font-medium transition cursor-pointer"
+                aria-label="Approve and execute terminal command"
+                className="bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-1 rounded font-medium transition cursor-pointer focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:outline-none"
               >
                 Run Command
               </button>
               <button
                 onClick={() => rejectTool(id)}
-                className="bg-rose-600/80 hover:bg-rose-500 text-white px-2.5 py-1 rounded font-medium transition cursor-pointer"
+                aria-label="Reject terminal command"
+                className="bg-rose-600/80 hover:bg-rose-500 text-white px-2.5 py-1 rounded font-medium transition cursor-pointer focus-visible:ring-2 focus-visible:ring-rose-400 focus-visible:outline-none"
               >
                 Cancel
               </button>
@@ -180,8 +185,18 @@ export const ToolCard: React.FC<ToolCardProps> = ({ item }) => {
   return (
     <div className="rounded border border-[#2c3038] bg-[#1e2127] my-2 overflow-hidden text-xs">
       <div
+        role="button"
+        tabIndex={0}
+        aria-expanded={isOutputExpanded}
+        aria-label={`Toggle output for tool ${name}`}
         onClick={() => setIsOutputExpanded(!isOutputExpanded)}
-        className="flex items-center justify-between px-3 py-1.5 bg-[#16181d] hover:bg-[#20242c] cursor-pointer select-none border-b border-[#2c3038]"
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault()
+            setIsOutputExpanded(!isOutputExpanded)
+          }
+        }}
+        className="flex items-center justify-between px-3 py-1.5 bg-[#16181d] hover:bg-[#20242c] cursor-pointer select-none border-b border-[#2c3038] focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none"
       >
         <div className="flex items-center gap-2 truncate">
           <Wrench size={13} className="text-slate-400 shrink-0" />

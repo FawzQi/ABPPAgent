@@ -1,13 +1,15 @@
 import React, { useEffect, useState } from 'react'
-import { X, Wrench, Terminal, FileText, Search, Network, FileEdit, Clock, Sliders, Zap, Check, Sparkles, Key, Eye, EyeOff, ExternalLink, RotateCcw, AlertTriangle } from 'lucide-react'
+import { X, Wrench, Terminal, FileText, Search, Network, FileEdit, Clock, Sliders, Zap, Check, Sparkles, Key, Eye, EyeOff, ExternalLink, RotateCcw, AlertTriangle, BookOpen, Plus, Trash2, Folder, RefreshCw, Download, FileCode, MousePointerClick } from 'lucide-react'
 import { useToolsStore } from '../../stores/tools-store'
 import { useSessionStore } from '../../stores/session-store'
-import type { CustomToolsConfig, FileSuggestionSettings, AiProviderId, ChatProviderId, AiProviderInfo, BasePromptInfo, PromptKey, AllPromptsInfo } from '@shared/types'
+import { useTargetStore } from '../../stores/target-store'
+import { CoordsTab } from './CoordsTab'
+import type { CustomToolsConfig, FileSuggestionSettings, AiProviderId, ChatProviderId, AiProviderInfo, PromptKey, AllPromptsInfo, AgentSkill, SkillScope, SkillInstallRequest } from '@shared/types'
 
 export const CustomToolsModal: React.FC = () => {
-  const { isOpen, config, closeModal, toggleTool, loadConfig } = useToolsStore()
+  const { isOpen, config, closeModal, toggleTool, loadConfig, activeTab, setActiveTab, skills, setSkills, loadSkills } = useToolsStore()
   const { activeSession, updateDelays } = useSessionStore()
-  const [activeTab, setActiveTab] = useState<'tools' | 'delays' | 'suggest' | 'prompt'>('tools')
+  const targets = useTargetStore((s) => s.targets)
 
   const [suggestSettings, setSuggestSettings] = useState<FileSuggestionSettings | null>(null)
   const [aiProviders, setAiProviders] = useState<AiProviderInfo[]>([])
@@ -34,10 +36,22 @@ export const CustomToolsModal: React.FC = () => {
   })
   const [resetAllMessage, setResetAllMessage] = useState(false)
 
-  // Backward compatibility fallback state
-  const [basePrompt, setBasePrompt] = useState<BasePromptInfo | null>(null)
-  const [basePromptDraft, setBasePromptDraft] = useState<string>('')
-  const [basePromptSavedMessage, setBasePromptSavedMessage] = useState(false)
+  // Skills state
+  const [skillsSearch, setSkillsSearch] = useState('')
+  const [skillsScopeFilter, setSkillsScopeFilter] = useState<'all' | SkillScope>('all')
+  const [selectedSkillPreview, setSelectedSkillPreview] = useState<AgentSkill | null>(null)
+  const [previewContent, setPreviewContent] = useState<string>('')
+  const [isLoadingPreview, setIsLoadingPreview] = useState(false)
+
+  const [isInstallModalOpen, setIsInstallModalOpen] = useState(false)
+  const [installSourceType, setInstallSourceType] = useState<'git' | 'local' | 'create'>('git')
+  const [installGitUrl, setInstallGitUrl] = useState('')
+  const [installLocalPath, setInstallLocalPath] = useState('')
+  const [installName, setInstallName] = useState('')
+  const [installDescription, setInstallDescription] = useState('')
+  const [installScope, setInstallScope] = useState<'app-global' | 'workspace'>('app-global')
+  const [installError, setInstallError] = useState<string | null>(null)
+  const [isInstalling, setIsInstalling] = useState(false)
 
   const cooldownTimer = activeSession?.delays?.cooldownTimerMs ?? activeSession?.delays?.sendPromptDelayMs ?? 3000
   const cooldownRandomMin = activeSession?.delays?.cooldownRandomDelayMinMs ?? 0
@@ -46,6 +60,18 @@ export const CustomToolsModal: React.FC = () => {
   const sendRandomMin = activeSession?.delays?.sendRandomDelayMinMs ?? 50
   const sendRandomMax = activeSession?.delays?.sendRandomDelayMaxMs ?? 150
   const toolExecutionDelay = activeSession?.delays?.toolExecutionDelayMs ?? 150
+
+  useEffect(() => {
+    if (!isOpen) return
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        closeModal()
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [isOpen, closeModal])
 
   useEffect(() => {
     if (activeSession?.id) {
@@ -71,17 +97,12 @@ export const CustomToolsModal: React.FC = () => {
             perTurnSuffix: data.perTurnSuffix.current,
             recoveryPrompt: data.recoveryPrompt.current,
           })
-          setBasePrompt(data.basePrompt)
-          setBasePromptDraft(data.basePrompt.current)
-        }).catch(() => {})
-      } else if (window.agentApi.getBasePrompt) {
-        window.agentApi.getBasePrompt().then((bp) => {
-          setBasePrompt(bp)
-          setBasePromptDraft(bp.current)
         }).catch(() => {})
       }
+
+      loadSkills(activeSession?.workspacePath).catch(() => {})
     }
-  }, [isOpen])
+  }, [isOpen, activeSession?.workspacePath])
 
   if (!isOpen) return null
 
@@ -273,10 +294,6 @@ export const CustomToolsModal: React.FC = () => {
     setPromptDrafts((prev) => ({ ...prev, [key]: updated[key].current }))
     setPromptSavedMessage((prev) => ({ ...prev, [key]: true }))
     setTimeout(() => setPromptSavedMessage((prev) => ({ ...prev, [key]: false })), 2500)
-    if (key === 'basePrompt') {
-      setBasePrompt(updated.basePrompt)
-      setBasePromptDraft(updated.basePrompt.current)
-    }
   }
 
   const handleResetPrompt = async (key: PromptKey) => {
@@ -286,10 +303,6 @@ export const CustomToolsModal: React.FC = () => {
     setPromptDrafts((prev) => ({ ...prev, [key]: updated[key].current }))
     setPromptSavedMessage((prev) => ({ ...prev, [key]: true }))
     setTimeout(() => setPromptSavedMessage((prev) => ({ ...prev, [key]: false })), 2500)
-    if (key === 'basePrompt') {
-      setBasePrompt(updated.basePrompt)
-      setBasePromptDraft(updated.basePrompt.current)
-    }
   }
 
   const handleResetAllPrompts = async () => {
@@ -301,8 +314,6 @@ export const CustomToolsModal: React.FC = () => {
       perTurnSuffix: updated.perTurnSuffix.current,
       recoveryPrompt: updated.recoveryPrompt.current,
     })
-    setBasePrompt(updated.basePrompt)
-    setBasePromptDraft(updated.basePrompt.current)
     setResetAllMessage(true)
     setTimeout(() => setResetAllMessage(false), 2500)
   }
@@ -314,15 +325,125 @@ export const CustomToolsModal: React.FC = () => {
     }))
   }
 
-  const handleSaveBasePrompt = async () => {
-    await handleSavePrompt('basePrompt')
+  const handleToggleSkill = async (skillId: string, currentEnabled: boolean) => {
+    if (!window.agentApi?.toggleSkill) return
+    const updated = await window.agentApi.toggleSkill(skillId, !currentEnabled, activeSession?.workspacePath)
+    setSkills(updated)
   }
 
-  const handleResetBasePrompt = async () => {
-    await handleResetPrompt('basePrompt')
+  const handleToggleAllSkills = async (enable: boolean) => {
+    if (!window.agentApi?.toggleAllSkills) return
+    const updated = await window.agentApi.toggleAllSkills(enable, activeSession?.workspacePath)
+    setSkills(updated)
   }
+
+  const handlePreviewSkill = async (skill: AgentSkill) => {
+    setSelectedSkillPreview(skill)
+    setIsLoadingPreview(true)
+    try {
+      if (window.agentApi?.getSkillContent) {
+        const content = await window.agentApi.getSkillContent(skill.id, activeSession?.workspacePath)
+        setPreviewContent(content)
+      }
+    } catch (err: any) {
+      setPreviewContent(`Error reading skill content: ${err.message}`)
+    } finally {
+      setIsLoadingPreview(false)
+    }
+  }
+
+  const handlePickLocalDir = async () => {
+    if (!window.agentApi?.pickLocalSkillDirectory) return
+    const picked = await window.agentApi.pickLocalSkillDirectory()
+    if (picked) {
+      setInstallLocalPath(picked)
+    }
+  }
+
+  const handleExecuteInstall = async () => {
+    if (!window.agentApi?.installSkill) return
+    setInstallError(null)
+    setIsInstalling(true)
+
+    try {
+      let req: SkillInstallRequest
+      if (installSourceType === 'git') {
+        if (!installGitUrl.trim()) throw new Error('Please enter a Git repository URL')
+        req = { sourceType: 'git', gitUrl: installGitUrl.trim(), targetScope: installScope }
+      } else if (installSourceType === 'local') {
+        if (!installLocalPath.trim()) throw new Error('Please select a local folder or SKILL.md file')
+        req = { sourceType: 'local-folder', localPath: installLocalPath.trim(), targetScope: installScope }
+      } else {
+        if (!installName.trim()) throw new Error('Skill name is required')
+        req = {
+          sourceType: 'create',
+          name: installName.trim(),
+          description: installDescription.trim(),
+          targetScope: installScope,
+        }
+      }
+
+      await window.agentApi.installSkill(req, activeSession?.workspacePath)
+      await loadSkills(activeSession?.workspacePath)
+      setIsInstallModalOpen(false)
+      setInstallGitUrl('')
+      setInstallLocalPath('')
+      setInstallName('')
+      setInstallDescription('')
+    } catch (err: any) {
+      setInstallError(err.message || 'Failed to install skill')
+    } finally {
+      setIsInstalling(false)
+    }
+  }
+
+  const handleDeleteSkill = async (skill: AgentSkill) => {
+    if (!window.agentApi?.deleteSkill) return
+    const confirmed = window.confirm(`Are you sure you want to delete skill "${skill.name}"? This will remove its files from disk.`)
+    if (!confirmed) return
+
+    try {
+      // Optimistically remove from state immediately
+      setSkills(skills.filter((s) => s.id !== skill.id))
+      if (selectedSkillPreview?.id === skill.id) {
+        setSelectedSkillPreview(null)
+      }
+
+      const success = await window.agentApi.deleteSkill(skill.id, activeSession?.workspacePath)
+      if (!success) {
+        throw new Error(`Failed to delete skill "${skill.name}".`)
+      }
+      await loadSkills(activeSession?.workspacePath)
+    } catch (err: any) {
+      alert(`Could not delete skill: ${err.message}`)
+      await loadSkills(activeSession?.workspacePath)
+    }
+  }
+
+  const handleOpenSkillsFolder = async (scope: SkillScope) => {
+    if (!window.agentApi?.openSkillsFolder) return
+    await window.agentApi.openSkillsFolder(scope, activeSession?.workspacePath)
+  }
+
+  const filteredSkills = skills.filter((skill) => {
+    const matchesScope = skillsScopeFilter === 'all' || skill.scope === skillsScopeFilter
+    const query = skillsSearch.trim().toLowerCase()
+    const matchesSearch =
+      !query ||
+      skill.name.toLowerCase().includes(query) ||
+      skill.description.toLowerCase().includes(query)
+    return matchesScope && matchesSearch
+  })
 
   const toolItems = [
+    {
+      key: 'enableSkills' as const,
+      label: 'Agent Skills Integration',
+      description: 'Enables auto-discovery and autonomous execution of Claude Code and ABPPAgent skills (read_skill tool).',
+      tools: ['read_skill'],
+      icon: <BookOpen size={16} className="text-pink-400" />,
+      checked: config.enableSkills !== false,
+    },
     {
       key: 'enableGitnexus' as const,
       label: 'GitNexus Semantic Graph (CLI)',
@@ -374,8 +495,13 @@ export const CustomToolsModal: React.FC = () => {
   ]
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="w-full max-w-xl max-h-[85vh] bg-[#1e2127] border border-[#2c3038] rounded-lg shadow-2xl flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="session-settings-title"
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+    >
+      <div className={`w-full ${activeTab === 'skills' || activeTab === 'prompt' ? 'max-w-3xl' : 'max-w-xl'} max-h-[85vh] bg-[#1e2127] border border-[#2c3038] rounded-lg shadow-2xl flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150`}>
         {/* Header */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-[#2c3038] bg-[#16181d]">
           <div className="flex items-center gap-2">
@@ -383,13 +509,14 @@ export const CustomToolsModal: React.FC = () => {
               <Sliders size={16} />
             </div>
             <div>
-              <h2 className="text-sm font-semibold text-slate-100">Session Settings & Tools</h2>
+              <h2 id="session-settings-title" className="text-sm font-semibold text-slate-100">Session Settings & Tools</h2>
               <p className="text-[11px] text-slate-400">Configure agent capabilities, pacing & prompt delays</p>
             </div>
           </div>
           <button
             onClick={closeModal}
-            className="p-1 rounded text-slate-400 hover:text-slate-100 hover:bg-[#2a2f38] transition cursor-pointer"
+            aria-label="Close settings dialog"
+            className="p-1 rounded text-slate-400 hover:text-slate-100 hover:bg-[#2a2f38] transition cursor-pointer focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:outline-none"
           >
             <X size={16} />
           </button>
@@ -440,6 +567,33 @@ export const CustomToolsModal: React.FC = () => {
           >
             <FileText size={13} />
             <span>Prompts</span>
+          </button>
+          <button
+            onClick={() => setActiveTab('skills')}
+            className={`flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 transition cursor-pointer ${
+              activeTab === 'skills'
+                ? 'border-sky-500 text-sky-400'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <BookOpen size={13} />
+            <span>Skills</span>
+            {skills.length > 0 && (
+              <span className="px-1.5 py-0.2 bg-[#2c3038] text-[10px] text-slate-300 rounded-full">
+                {skills.filter((s) => s.enabled).length}
+              </span>
+            )}
+          </button>
+          <button
+            onClick={() => setActiveTab('coords')}
+            className={`flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 transition cursor-pointer ${
+              activeTab === 'coords'
+                ? 'border-sky-500 text-sky-400'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <MousePointerClick size={13} />
+            <span>Coordinates</span>
           </button>
         </div>
 
@@ -1293,27 +1447,25 @@ export const CustomToolsModal: React.FC = () => {
             {(() => {
               const tabMeta = {
                 basePrompt: {
-                  title: 'Initial System Base Prompt',
-                  desc: 'Sent on Turn 1 to establish agent identity, workspace boundaries, and active tool schemas.',
+                  title: 'Initial System Prompt',
+                  desc: 'Sent on Turn 1 to Web Chat with workspace context, device environment, and concise coding rules (decoded locally by Ollama lfm3).',
                   placeholders: [
                     { tag: '{{workspacePath}}', desc: 'Workspace absolute path' },
-                    { tag: '{{projectContext}}', desc: 'Auto-retrieved codebase context' },
-                    { tag: '{{availableTools}}', desc: 'Active tools schemas & params' },
+                    { tag: '{{projectContext}}', desc: 'Auto-retrieved relevant files context' },
                   ],
                 },
                 perTurnSuffix: {
-                  title: 'Per-Turn Suffix & Format Rule',
-                  desc: 'Appended to every prompt sent to web chat (strict tool JSON format & turn guidelines).',
+                  title: 'Per-Turn Reminder',
+                  desc: 'Appended to each prompt sent to Web Chat as a brief reminder (patch-first, File: <path>, bash commands, ask if unsure).',
                   placeholders: [
                     { tag: '{{prompt}}', desc: 'Wraps incoming prompt (optional)' },
                   ],
                 },
                 recoveryPrompt: {
-                  title: 'Autonomous Recovery Warning Prompt',
-                  desc: 'Sent when the model replies in plain text or invalid JSON format during recovery attempts (1..3).',
+                  title: 'Recovery Follow-up Prompt',
+                  desc: 'Sent when the local decoder cannot extract actionable edits, commands, file reads, or a final answer during recovery attempts (1..3).',
                   placeholders: [
-                    { tag: '{{details}}', desc: 'Specific format error or doubt reason' },
-                    { tag: '{{availableTools}}', desc: 'Active tools schemas & params' },
+                    { tag: '{{details}}', desc: 'Specific decoding issue or reason' },
                   ],
                 },
               }[activePromptKey]
@@ -1425,6 +1577,472 @@ export const CustomToolsModal: React.FC = () => {
               )
             })()}
           </div>
+        )}
+
+        {/* Tab 5: Agent Skills */}
+        {activeTab === 'skills' && (
+          <div className="p-4 space-y-3.5 max-h-[68vh] overflow-y-auto">
+            {/* Skills Toolbar */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-2 border-b border-[#2c3038]">
+              <div className="relative flex-1 min-w-[200px]">
+                <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" />
+                <input
+                  type="text"
+                  value={skillsSearch}
+                  onChange={(e) => setSkillsSearch(e.target.value)}
+                  placeholder="Search skills by name or description..."
+                  className="w-full bg-[#16181d] border border-[#2c3038] rounded-md pl-8 pr-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-sky-500"
+                />
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleToggleAllSkills(true)}
+                  className="px-2.5 py-1.5 rounded bg-[#16181d] hover:bg-emerald-950/40 text-emerald-400 border border-[#2c3038] hover:border-emerald-800/60 text-xs font-medium transition cursor-pointer"
+                  title="Enable all skills in catalog"
+                >
+                  <span>Enable All</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleToggleAllSkills(false)}
+                  className="px-2.5 py-1.5 rounded bg-[#16181d] hover:bg-rose-950/40 text-rose-400 border border-[#2c3038] hover:border-rose-800/60 text-xs font-medium transition cursor-pointer"
+                  title="Disable all skills in catalog"
+                >
+                  <span>Disable All</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => loadSkills(activeSession?.workspacePath)}
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded bg-[#16181d] hover:bg-[#2a2f38] text-slate-300 border border-[#2c3038] text-xs font-medium transition cursor-pointer"
+                  title="Refresh skills catalog"
+                >
+                  <RefreshCw size={12} />
+                  <span>Refresh</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleOpenSkillsFolder('app-global')}
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded bg-[#16181d] hover:bg-[#2a2f38] text-slate-300 border border-[#2c3038] text-xs font-medium transition cursor-pointer"
+                  title="Open skills folder in system file explorer"
+                >
+                  <Folder size={12} className="text-amber-400" />
+                  <span>Open Folder</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInstallError(null)
+                    setIsInstallModalOpen(true)
+                  }}
+                  className="flex items-center gap-1 px-3 py-1.5 rounded bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium transition cursor-pointer"
+                >
+                  <Plus size={13} />
+                  <span>Install Skill</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Scope Filter Chips */}
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-[11px] text-slate-500 mr-1 font-medium">Scope:</span>
+              {(['all', 'workspace', 'claude-global', 'app-global', 'claude-plugin'] as const).map((scope) => {
+                const count = scope === 'all' ? skills.length : skills.filter((s) => s.scope === scope).length
+                const isSelected = skillsScopeFilter === scope
+                const scopeLabels: Record<string, string> = {
+                  'all': 'All',
+                  'workspace': 'Workspace',
+                  'claude-global': 'Claude Global',
+                  'app-global': 'ABPPAgent Global',
+                  'claude-plugin': 'Plugins',
+                }
+                return (
+                  <button
+                    key={scope}
+                    type="button"
+                    onClick={() => setSkillsScopeFilter(scope)}
+                    className={`px-2.5 py-1 rounded text-[11px] font-medium border transition cursor-pointer flex items-center gap-1.5 ${
+                      isSelected
+                        ? 'bg-sky-950/60 border-sky-500/80 text-sky-200'
+                        : 'bg-[#16181d] border-[#2c3038] text-slate-400 hover:text-slate-200 hover:border-slate-600'
+                    }`}
+                  >
+                    <span>{scopeLabels[scope]}</span>
+                    <span className="px-1 py-0.2 bg-[#2c3038] text-[10px] rounded-full text-slate-300">
+                      {count}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+
+            {/* Skills List */}
+            <div className="space-y-2 mt-2">
+              {filteredSkills.length === 0 ? (
+                <div className="p-8 text-center border border-dashed border-[#2c3038] rounded-lg">
+                  <BookOpen size={28} className="mx-auto text-slate-600 mb-2" />
+                  <p className="text-xs font-medium text-slate-300">No skills found</p>
+                  <p className="text-[11px] text-slate-500 mt-1 max-w-sm mx-auto">
+                    {skillsSearch || skillsScopeFilter !== 'all'
+                      ? 'No skills match your search or scope filter.'
+                      : 'Add skills using "Install Skill" or place them in ~/.claude/skills or .claude/skills.'}
+                  </p>
+                </div>
+              ) : (
+                filteredSkills.map((skill) => (
+                  <div
+                    key={skill.id}
+                    className={`p-3 rounded-lg border transition ${
+                      skill.enabled
+                        ? 'bg-[#16181d] border-[#2c3038] hover:border-slate-600'
+                        : 'bg-[#14151a] border-[#252830] opacity-60'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-xs font-mono font-semibold text-slate-200">
+                          /{skill.name}
+                        </span>
+                        {/* Scope Badge */}
+                        {skill.scope === 'workspace' && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-950/60 border border-emerald-800/50 text-emerald-300">
+                            Workspace
+                          </span>
+                        )}
+                        {skill.scope === 'claude-global' && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-purple-950/60 border border-purple-800/50 text-purple-300">
+                            Claude Global
+                          </span>
+                        )}
+                        {skill.scope === 'app-global' && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-sky-950/60 border border-sky-800/50 text-sky-300">
+                            ABPPAgent Global
+                          </span>
+                        )}
+                        {skill.scope === 'claude-plugin' && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-950/60 border border-amber-800/50 text-amber-300">
+                            Plugin
+                          </span>
+                        )}
+                        {skill.hasScripts && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-800/70 border border-slate-700/60 text-slate-300">
+                            scripts/
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Actions */}
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handlePreviewSkill(skill)}
+                          className="flex items-center gap-1 px-2 py-1 rounded bg-[#1e2127] hover:bg-[#2a2f38] border border-[#2c3038] text-[11px] text-slate-300 hover:text-slate-100 transition cursor-pointer"
+                          title="Preview SKILL.md instructions"
+                        >
+                          <Eye size={12} />
+                          <span>View</span>
+                        </button>
+
+                        {(skill.scope === 'app-global' || skill.scope === 'workspace') && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSkill(skill)}
+                            className="p-1 rounded bg-[#1e2127] hover:bg-rose-950/50 border border-[#2c3038] hover:border-rose-800/50 text-slate-400 hover:text-rose-400 transition cursor-pointer"
+                            title="Delete skill"
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        )}
+
+                        {/* Toggle switch */}
+                        <button
+                          type="button"
+                          onClick={() => handleToggleSkill(skill.id, skill.enabled)}
+                          className={`w-8 h-4.5 flex items-center rounded-full p-0.5 transition-colors cursor-pointer ${
+                            skill.enabled ? 'bg-sky-600' : 'bg-[#2c3038]'
+                          }`}
+                          title={skill.enabled ? 'Enabled in agent catalog' : 'Disabled (ignored by agent)'}
+                        >
+                          <div
+                            className={`bg-white w-3.5 h-3.5 rounded-full shadow-md transform transition-transform duration-200 ease-in-out ${
+                              skill.enabled ? 'translate-x-3.5' : 'translate-x-0'
+                            }`}
+                          />
+                        </button>
+                      </div>
+                    </div>
+
+                    <p className="text-[11px] text-slate-400 mt-1 leading-relaxed">
+                      {skill.description || 'No description provided.'}
+                    </p>
+
+                    <div className="mt-2 text-[10px] text-slate-500 font-mono truncate" title={skill.path}>
+                      {skill.path}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Skill Preview Modal */}
+        {selectedSkillPreview && (
+          <div className="fixed inset-0 z-60 bg-black/70 flex items-center justify-center p-4">
+            <div className="w-full max-w-2xl max-h-[80vh] bg-[#1a1d24] border border-[#2c3038] rounded-lg shadow-2xl flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+              <div className="flex items-center justify-between px-4 py-3 border-b border-[#2c3038] bg-[#14161b]">
+                <div className="flex items-center gap-2">
+                  <BookOpen size={15} className="text-sky-400" />
+                  <span className="text-xs font-semibold text-slate-100">
+                    /{selectedSkillPreview.name}
+                  </span>
+                  <span className="text-[10px] text-slate-500 font-mono truncate max-w-sm">
+                    {selectedSkillPreview.path}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedSkillPreview(null)}
+                  className="p-1 rounded text-slate-400 hover:text-slate-100 hover:bg-[#2a2f38] transition cursor-pointer"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+              <div className="p-4 flex-1 overflow-y-auto">
+                {isLoadingPreview ? (
+                  <div className="py-12 text-center text-xs text-slate-400">Loading skill content...</div>
+                ) : (
+                  <pre className="text-xs font-mono text-slate-200 whitespace-pre-wrap leading-relaxed bg-[#14161b] p-3 rounded-lg border border-[#252830]">
+                    {previewContent}
+                  </pre>
+                )}
+              </div>
+              <div className="flex items-center justify-end px-4 py-2 border-t border-[#2c3038] bg-[#14161b]">
+                <button
+                  type="button"
+                  onClick={() => setSelectedSkillPreview(null)}
+                  className="px-3 py-1 bg-[#2c3038] hover:bg-[#3a3f4a] text-slate-200 rounded text-xs font-medium transition cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Install Skill Modal */}
+        {isInstallModalOpen && (
+          <div className="fixed inset-0 z-60 bg-black/70 flex items-center justify-center p-4">
+            <div className="w-full max-w-lg bg-[#1a1d24] border border-[#2c3038] rounded-lg shadow-2xl flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+              <div className="flex items-center justify-between px-4 py-3 border-b border-[#2c3038] bg-[#14161b]">
+                <div className="flex items-center gap-2">
+                  <Plus size={15} className="text-sky-400" />
+                  <span className="text-xs font-semibold text-slate-100">Install Agent Skill</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsInstallModalOpen(false)}
+                  className="p-1 rounded text-slate-400 hover:text-slate-100 hover:bg-[#2a2f38] transition cursor-pointer"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+
+              <div className="p-4 space-y-4">
+                {/* Source Type Selector */}
+                <div className="flex border border-[#2c3038] rounded-lg p-0.5 bg-[#14161b]">
+                  <button
+                    type="button"
+                    onClick={() => setInstallSourceType('git')}
+                    className={`flex-1 py-1.5 text-xs font-medium rounded transition cursor-pointer ${
+                      installSourceType === 'git'
+                        ? 'bg-sky-600 text-white shadow-sm'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    Git Clone
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setInstallSourceType('local')}
+                    className={`flex-1 py-1.5 text-xs font-medium rounded transition cursor-pointer ${
+                      installSourceType === 'local'
+                        ? 'bg-sky-600 text-white shadow-sm'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    Local Folder
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setInstallSourceType('create')}
+                    className={`flex-1 py-1.5 text-xs font-medium rounded transition cursor-pointer ${
+                      installSourceType === 'create'
+                        ? 'bg-sky-600 text-white shadow-sm'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    Create Blank
+                  </button>
+                </div>
+
+                {/* Git Form */}
+                {installSourceType === 'git' && (
+                  <div className="space-y-3">
+                    <div>
+                      <label className="text-[11px] font-medium text-slate-400 block mb-1">
+                        Git Repository URL
+                      </label>
+                      <input
+                        type="text"
+                        value={installGitUrl}
+                        onChange={(e) => setInstallGitUrl(e.target.value)}
+                        placeholder="https://github.com/user/my-claude-skill.git"
+                        className="w-full bg-[#14161b] border border-[#2c3038] rounded-lg px-3 py-2 text-xs font-mono text-slate-200 placeholder-slate-500 focus:outline-none focus:border-sky-500"
+                      />
+                      <p className="text-[10px] text-slate-500 mt-1">
+                        Shallow clones repository directly into target skills folder.
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {/* Local Folder Form */}
+                {installSourceType === 'local' && (
+                  <div className="space-y-3">
+                    <div>
+                      <label className="text-[11px] font-medium text-slate-400 block mb-1">
+                        Local Skill Directory or SKILL.md Path
+                      </label>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={installLocalPath}
+                          onChange={(e) => setInstallLocalPath(e.target.value)}
+                          placeholder="/path/to/skill-folder or SKILL.md"
+                          className="flex-1 bg-[#14161b] border border-[#2c3038] rounded-lg px-3 py-2 text-xs font-mono text-slate-200 placeholder-slate-500 focus:outline-none focus:border-sky-500"
+                        />
+                        <button
+                          type="button"
+                          onClick={handlePickLocalDir}
+                          className="px-3 py-2 bg-[#2c3038] hover:bg-[#3a3f4a] text-slate-200 rounded-lg text-xs font-medium transition cursor-pointer flex items-center gap-1.5 shrink-0"
+                        >
+                          <Folder size={13} className="text-amber-400" />
+                          <span>Browse...</span>
+                        </button>
+                      </div>
+                      <p className="text-[10px] text-slate-500 mt-1">
+                        Copies skill folder or imports SKILL.md file into target folder.
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {/* Create Blank Form */}
+                {installSourceType === 'create' && (
+                  <div className="space-y-3">
+                    <div>
+                      <label className="text-[11px] font-medium text-slate-400 block mb-1">Skill Name</label>
+                      <input
+                        type="text"
+                        value={installName}
+                        onChange={(e) => setInstallName(e.target.value)}
+                        placeholder="e.g. unit-test-helper"
+                        className="w-full bg-[#14161b] border border-[#2c3038] rounded-lg px-3 py-2 text-xs font-mono text-slate-200 placeholder-slate-500 focus:outline-none focus:border-sky-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-medium text-slate-400 block mb-1">Description</label>
+                      <textarea
+                        value={installDescription}
+                        onChange={(e) => setInstallDescription(e.target.value)}
+                        rows={2}
+                        placeholder="Briefly describe when and how the agent should use this skill..."
+                        className="w-full bg-[#14161b] border border-[#2c3038] rounded-lg px-3 py-2 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-sky-500"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* Target Scope Selection */}
+                <div>
+                  <label className="text-[11px] font-medium text-slate-400 block mb-1">Target Scope</label>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setInstallScope('app-global')}
+                      className={`flex-1 p-2.5 rounded-lg border text-left transition cursor-pointer ${
+                        installScope === 'app-global'
+                          ? 'border-sky-500 bg-sky-950/40 text-slate-200'
+                          : 'border-[#2c3038] bg-[#14161b] text-slate-400 hover:border-slate-600'
+                      }`}
+                    >
+                      <div className="text-xs font-semibold">ABPPAgent Global</div>
+                      <div className="text-[10px] text-slate-500 mt-0.5">Available across all workspaces</div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setInstallScope('workspace')}
+                      className={`flex-1 p-2.5 rounded-lg border text-left transition cursor-pointer ${
+                        installScope === 'workspace'
+                          ? 'border-sky-500 bg-sky-950/40 text-slate-200'
+                          : 'border-[#2c3038] bg-[#14161b] text-slate-400 hover:border-slate-600'
+                      }`}
+                    >
+                      <div className="text-xs font-semibold">Workspace Only</div>
+                      <div className="text-[10px] text-slate-500 mt-0.5">Saved to .claude/skills in project</div>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Error message */}
+                {installError && (
+                  <div className="flex items-center gap-1.5 p-2.5 rounded bg-rose-950/60 border border-rose-800/60 text-rose-300 text-xs">
+                    <AlertTriangle size={13} className="shrink-0" />
+                    <span>{installError}</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center justify-end gap-2 px-4 py-3 border-t border-[#2c3038] bg-[#14161b]">
+                <button
+                  type="button"
+                  onClick={() => setIsInstallModalOpen(false)}
+                  className="px-3 py-1.5 bg-[#2c3038] hover:bg-[#3a3f4a] text-slate-200 rounded text-xs font-medium transition cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExecuteInstall}
+                  disabled={isInstalling}
+                  className="px-3 py-1.5 bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white rounded text-xs font-medium transition cursor-pointer flex items-center gap-1.5"
+                >
+                  {isInstalling ? (
+                    <>
+                      <RefreshCw size={12} className="animate-spin" />
+                      <span>Installing...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Check size={13} />
+                      <span>{installSourceType === 'create' ? 'Create Skill' : 'Install Skill'}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Tab: Coordinates */}
+        {activeTab === 'coords' && (
+          <CoordsTab targets={targets.map((t) => ({ id: t.id, label: t.label }))} />
         )}
 
         {/* Footer */}

@@ -1,5 +1,5 @@
 import React from 'react'
-import { FileEdit, Check, X } from 'lucide-react'
+import { FileEdit, Check, X, AlertTriangle } from 'lucide-react'
 import type { DiffInfo, ToolApprovalStatus } from '@shared/types'
 
 interface InlineDiffCardProps {
@@ -19,6 +19,10 @@ export const InlineDiffCard: React.FC<InlineDiffCardProps> = ({
   onApprove,
   onReject,
 }) => {
+  const oldLines = diff?.oldContent ? diff.oldContent.split('\n') : []
+  const newLines = diff?.newContent ? diff.newContent.split('\n') : []
+  const isReplacement = oldLines.length > 0
+
   return (
     <div className="rounded border border-[#2c3038] bg-[#1e2127] my-2 overflow-hidden text-xs">
       <div className="flex items-center justify-between px-3 py-1.5 bg-[#16181d] border-b border-[#2c3038]">
@@ -37,37 +41,57 @@ export const InlineDiffCard: React.FC<InlineDiffCardProps> = ({
       </div>
 
       {diff && (
-        <div className="p-2 font-mono text-[11px] max-h-48 overflow-y-auto bg-[#16181d] select-text border-b border-[#2c3038]">
-          {diff.newContent ? (
-            <div className="space-y-0.5">
-              {diff.newContent.split('\n').slice(0, 30).map((line, idx) => (
-                <div key={idx} className="text-emerald-300/90 bg-emerald-950/20 px-1 rounded flex">
-                  <span className="text-slate-500 w-6 shrink-0 select-none">{idx + 1}</span>
+        <div className="p-2 font-mono text-[11px] max-h-56 overflow-y-auto bg-[#16181d] select-text border-b border-[#2c3038] divide-y divide-[#22262e]">
+          {isReplacement && (
+            <div className="space-y-0.5 pb-1">
+              <div className="text-[10px] text-slate-400 select-none px-1">Original:</div>
+              {oldLines.slice(0, 8).map((line, idx) => (
+                <div key={`old-${idx}`} className="text-rose-300/90 bg-rose-950/25 px-1 rounded flex">
+                  <span className="text-rose-400/60 w-6 shrink-0 select-none">- {idx + 1}</span>
                   <span className="truncate">{line}</span>
                 </div>
               ))}
-              {diff.newContent.split('\n').length > 30 && (
-                <div className="text-slate-500 italic px-1 pt-1">
-                  ... +{diff.newContent.split('\n').length - 30} more lines
+              {oldLines.length > 8 && (
+                <div className="text-slate-400 italic px-1 text-[10px]">
+                  ... +{oldLines.length - 8} more old lines
+                </div>
+              )}
+            </div>
+          )}
+
+          {newLines.length > 0 ? (
+            <div className="space-y-0.5 pt-1">
+              {isReplacement && <div className="text-[10px] text-slate-400 select-none px-1">Modified:</div>}
+              {newLines.slice(0, 20).map((line, idx) => (
+                <div key={`new-${idx}`} className="text-emerald-300/90 bg-emerald-950/20 px-1 rounded flex">
+                  <span className="text-emerald-400/60 w-6 shrink-0 select-none">+ {idx + 1}</span>
+                  <span className="truncate">{line}</span>
+                </div>
+              ))}
+              {newLines.length > 20 && (
+                <div className="text-slate-400 italic px-1 pt-1 text-[10px]">
+                  ... +{newLines.length - 20} more new lines
                 </div>
               )}
             </div>
           ) : (
-            <div className="text-slate-500 italic">File content replacement preview</div>
+            <div className="text-slate-400 italic p-1">File content replacement preview</div>
           )}
         </div>
       )}
 
       {status === 'pending' && (
         <div className="flex items-center justify-between px-3 py-2 bg-amber-950/20 border-t border-amber-900/30">
-          <span className="text-amber-300 font-medium flex items-center gap-1">
-            ⚠️ Approval Required to modify file
+          <span className="text-amber-300 font-medium flex items-center gap-1.5">
+            <AlertTriangle size={14} className="text-amber-400 shrink-0" />
+            <span>Approval Required to modify file</span>
           </span>
           <div className="flex items-center gap-2">
             {onApprove && (
               <button
                 onClick={onApprove}
-                className="flex items-center gap-1 bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-1 rounded font-medium transition cursor-pointer"
+                aria-label={`Approve file mutation on ${filePath}`}
+                className="flex items-center gap-1 bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-1 rounded font-medium transition cursor-pointer focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:outline-none"
               >
                 <Check size={12} />
                 <span>Approve</span>
@@ -76,7 +100,8 @@ export const InlineDiffCard: React.FC<InlineDiffCardProps> = ({
             {onReject && (
               <button
                 onClick={onReject}
-                className="flex items-center gap-1 bg-rose-600/80 hover:bg-rose-500 text-white px-2.5 py-1 rounded font-medium transition cursor-pointer"
+                aria-label={`Reject file mutation on ${filePath}`}
+                className="flex items-center gap-1 bg-rose-600/80 hover:bg-rose-500 text-white px-2.5 py-1 rounded font-medium transition cursor-pointer focus-visible:ring-2 focus-visible:ring-rose-400 focus-visible:outline-none"
               >
                 <X size={12} />
                 <span>Reject</span>

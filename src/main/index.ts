@@ -2,11 +2,16 @@ import { app, BrowserWindow, shell } from 'electron'
 import path from 'node:path'
 import { registerIpcHandlers } from './ipc'
 import { closeAllWebChatWindows } from './services/web-chat/web-chat-service'
+import { installWebChatUserAgent, plainChromeUserAgent, setHostWindow } from './services/web-chat/window-manager'
 import { AgentOrchestrator } from './services/agent/orchestrator'
 import { SessionRepository } from './services/db/repository'
 
 // Strip automation flags so web LLM sites don't flag navigator.webdriver
 app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled')
+
+// Popup windows take this UA before any per-window override can run, which is
+// what Google's OAuth sign-in requires (see installWebChatUserAgent).
+installWebChatUserAgent()
 
 let mainWindow: BrowserWindow | null = null
 
@@ -16,7 +21,7 @@ function createMainWindow(): BrowserWindow {
     height: 900,
     minWidth: 1000,
     minHeight: 700,
-    backgroundColor: '#0f172a', // dark background
+    backgroundColor: '#16181d', // matches surface token
     show: false,
     autoHideMenuBar: true,
     title: 'ABPPAgent - Autonomous Web-Chat Coding Agent',
@@ -27,6 +32,10 @@ function createMainWindow(): BrowserWindow {
       nodeIntegration: false,
     },
   })
+
+  // The app-wide fallback is Firefox so Google OAuth popups can sign in; pin
+  // the UI window itself so the renderer keeps presenting as Chrome.
+  win.webContents.setUserAgent(plainChromeUserAgent())
 
   win.on('ready-to-show', () => {
     win.show()
@@ -51,8 +60,10 @@ app.whenReady().then(() => {
   SessionRepository.sanitizeSessionsOnStartup()
   registerIpcHandlers()
   mainWindow = createMainWindow()
+  setHostWindow(mainWindow)
 
   mainWindow.on('closed', () => {
+    setHostWindow(null)
     mainWindow = null
     AgentOrchestrator.abortAll()
     closeAllWebChatWindows()
@@ -61,6 +72,7 @@ app.whenReady().then(() => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       mainWindow = createMainWindow()
+      setHostWindow(mainWindow)
     }
   })
 })

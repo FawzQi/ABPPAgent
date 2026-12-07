@@ -38,12 +38,16 @@ describe('base prompt service and template interpolation', () => {
     cleanup()
   })
 
-  it('contains placeholders in default templates', () => {
+  it('contains placeholders in default templates without strict rules or role', () => {
     expect(DEFAULT_BASE_PROMPT_TEMPLATE).toContain('{{workspacePath}}')
     expect(DEFAULT_BASE_PROMPT_TEMPLATE).toContain('{{projectContext}}')
-    expect(DEFAULT_BASE_PROMPT_TEMPLATE).toContain('{{availableTools}}')
-    expect(DEFAULT_PER_TURN_SUFFIX_TEMPLATE).toContain('Strict Response Requirement (MANDATORY)')
-    expect(DEFAULT_RECOVERY_PROMPT_TEMPLATE).toContain('{{availableTools}}')
+    expect(DEFAULT_BASE_PROMPT_TEMPLATE).toContain('File: <path>')
+    expect(DEFAULT_BASE_PROMPT_TEMPLATE).toContain('<<<<<<< SEARCH')
+    expect(DEFAULT_BASE_PROMPT_TEMPLATE).toContain('Run:')
+    expect(DEFAULT_BASE_PROMPT_TEMPLATE).toContain('Do not end with optional follow-up offers')
+    expect(DEFAULT_BASE_PROMPT_TEMPLATE).toContain('list the file paths to read')
+    expect(DEFAULT_BASE_PROMPT_TEMPLATE).not.toContain('You are an expert')
+    expect(DEFAULT_PER_TURN_SUFFIX_TEMPLATE).toBe('')
     expect(DEFAULT_RECOVERY_PROMPT_TEMPLATE).toContain('{{details}}')
   })
 
@@ -136,7 +140,7 @@ Done.`
     expect(result).not.toContain('{{availableTools}}')
   })
 
-  it('safely ensures workspacePath and availableTools are present if omitted from custom template', () => {
+  it('safely ensures workspacePath is present if omitted from custom template without forcing tool schemas', () => {
     const minimalistTemplate = `# Super Minimal Agent
 Please solve coding problems step by step.`
 
@@ -149,7 +153,6 @@ Please solve coding problems step by step.`
 
     expect(result).toContain('# Super Minimal Agent')
     expect(result).toContain('## Workspace Directory\n/minimal/path')
-    expect(result).toContain('## Available Tools')
-    expect(result).toContain('run_command')
+    expect(result).not.toContain('## Available Tools')
   })
 })
