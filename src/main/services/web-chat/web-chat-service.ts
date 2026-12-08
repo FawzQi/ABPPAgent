@@ -30,11 +30,9 @@ import {
 } from "./response-extractor";
 import {
   sendToWebChat,
-  sendDocumentToWebChat,
   cancelWebChat,
   clickContinueInWebChat,
   isChallengePage,
-  type WebChatDocumentResult,
 } from "./prompt-delivery";
 
 export {
@@ -45,11 +43,9 @@ export {
   autoCopyLatestResponse,
   scrapeWebChatResponse,
   sendToWebChat,
-  sendDocumentToWebChat,
   cancelWebChat,
   clickContinueInWebChat,
   isChallengePage,
-  type WebChatDocumentResult,
 };
 
 /**

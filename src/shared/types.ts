@@ -43,7 +43,7 @@ export interface WebChatSendResult {
   error?: string
   wasStopped?: boolean
   continueClickCount?: number
-  diagnostic?: 'partial' | 'empty' | 'stale' | 'transport'
+  diagnostic?: 'partial' | 'empty' | 'transport'
   /** The send cannot proceed without a human (login, captcha, paused generation). */
   needsIntervention?: boolean
   interventionType?: InterventionType
@@ -418,10 +418,9 @@ export interface AgentApi {
   updateCustomTools: (sessionId: string, config: CustomToolsConfig) => Promise<CustomToolsConfig>
   getCustomTools: (sessionId: string) => Promise<CustomToolsConfig>
 
-  // File Suggestion & AI Settings
+  // Coordinator AI Settings
   getFileSuggestionSettings: () => Promise<FileSuggestionSettings>
   saveFileSuggestionSettings: (updates: FileSuggestionSettingsSaveRequest) => Promise<FileSuggestionSettings>
-  getAiProviders: () => Promise<AiProviderInfo[]>
 
   // Prompt Settings
   getPrompts: () => Promise<AllPromptsInfo>

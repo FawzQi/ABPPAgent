@@ -49,11 +49,6 @@ export const WEB_CHAT_PROMPT_COOLDOWN_MS = 1000;
  */
 export const USE_COORDINATE_DELIVERY = false;
 
-export interface WebChatDocumentResult extends WebChatSendResult {
-  /** True when the document itself was attached, false when only text went. */
-  attached: boolean;
-}
-
 const lastPromptSentTimes = new Map<WebChatTargetId, number>();
 
 /**
@@ -1670,44 +1665,6 @@ export async function sendToWebChat(
 
   return { ok: false, error: `${target.label}: Exceeded maximum retry attempts.` };
   }, signal);
-}
-
-export async function sendDocumentToWebChat(
-  targetId: WebChatTargetId,
-  prompt: string,
-  documentPath: string,
-): Promise<WebChatDocumentResult> {
-  const target = getWebChatProfile(targetId);
-  if (!target) {
-    return {
-      ok: false,
-      attached: false,
-      error: `Unknown web chat target: ${targetId}`,
-    };
-  }
-
-  const key = previewChatKey(targetId);
-  let win: BrowserWindow;
-  try {
-    win = await ensureWindow(key, target);
-  } catch (error) {
-    return {
-      ok: false,
-      attached: false,
-      error: `Could not open ${target.label}: ${describe(error)}`,
-    };
-  }
-
-  const attached = await attachFile(win, target, documentPath);
-  if (attached) {
-    const sawIndicator = await waitForUploadSettle(win, target);
-    if (!sawIndicator) {
-      await new Promise((resolve) => setTimeout(resolve, UPLOAD_GRACE_MS));
-    }
-  }
-
-  const result = await deliverPrompt(win, target, prompt);
-  return { ...result, attached };
 }
 
 export function cancelWebChat(chatKeyOrTarget?: string): void {

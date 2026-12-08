@@ -89,13 +89,11 @@ const agentApi: AgentApi = {
   getCustomTools: (sessionId: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.GET_CUSTOM_TOOLS, sessionId),
 
-  // File Suggestion & AI Settings
+  // Coordinator AI Settings
   getFileSuggestionSettings: () =>
     ipcRenderer.invoke(IPC_CHANNELS.GET_FILE_SUGGESTION_SETTINGS),
   saveFileSuggestionSettings: (updates: any) =>
     ipcRenderer.invoke(IPC_CHANNELS.SAVE_FILE_SUGGESTION_SETTINGS, updates),
-  getAiProviders: () =>
-    ipcRenderer.invoke(IPC_CHANNELS.GET_AI_PROVIDERS),
 
   // Prompt Settings
   getPrompts: () =>

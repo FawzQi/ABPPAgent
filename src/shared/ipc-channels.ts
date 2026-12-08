@@ -45,10 +45,9 @@ export const IPC_CHANNELS = {
   UPDATE_CUSTOM_TOOLS: 'agent:update-custom-tools',
   GET_CUSTOM_TOOLS: 'agent:get-custom-tools',
 
-  // File Suggestion & AI Settings
+  // Coordinator AI Settings
   GET_FILE_SUGGESTION_SETTINGS: 'agent:get-file-suggestion-settings',
   SAVE_FILE_SUGGESTION_SETTINGS: 'agent:save-file-suggestion-settings',
-  GET_AI_PROVIDERS: 'agent:get-ai-providers',
 
   // Prompt Settings
   GET_PROMPTS: 'agent:get-prompts',

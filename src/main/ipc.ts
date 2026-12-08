@@ -23,7 +23,6 @@ import { getWebChatProfile } from './services/web-chat/profiles'
 import { ensureWindow, getWindow, previewChatKey, syncWebChatDock, onDockReveal } from './services/web-chat/window-manager'
 import * as GitService from './services/git/git-service'
 import { getFileSuggestionSettings, saveFileSuggestionSettings } from './services/agent/ai-settings'
-import { listProviders } from './services/agent/ai-providers'
 import {
   getBasePrompt,
   saveBasePrompt,
@@ -323,17 +322,13 @@ export function registerIpcHandlers(): void {
     return session?.customTools || SessionRepository.getSessionDefaults().customTools
   })
 
-  // 7. File Suggestion & AI Settings
+  // 7. Coordinator AI Settings (Google Gemini API key)
   ipcMain.handle(IPC_CHANNELS.GET_FILE_SUGGESTION_SETTINGS, async () => {
     return getFileSuggestionSettings()
   })
 
   ipcMain.handle(IPC_CHANNELS.SAVE_FILE_SUGGESTION_SETTINGS, async (_e, updates: any) => {
     return saveFileSuggestionSettings(updates)
-  })
-
-  ipcMain.handle(IPC_CHANNELS.GET_AI_PROVIDERS, async () => {
-    return listProviders()
   })
 
   // 8. Prompt Settings

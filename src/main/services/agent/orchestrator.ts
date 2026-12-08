@@ -38,7 +38,6 @@ import { DirectoryExplorer } from '../tools/explorer'
 import { CustomToolsService, getExtendedEnv } from '../tools/custom-tools'
 import { GitTools } from '../tools/git-tools'
 import { ProcessManager } from '../tools/process-manager'
-import { generateCodebaseContext } from './codebase-context'
 import { getBasePrompt, getAllPrompts } from './base-prompt'
 import { SkillsService } from './skills-service'
 import {
@@ -92,7 +91,7 @@ export type ModelTurn = (prompt: string, signal?: AbortSignal) => Promise<{
   error?: string
   wasStopped?: boolean
   continueClickCount?: number
-  diagnostic?: 'partial' | 'empty' | 'stale' | 'transport'
+  diagnostic?: 'partial' | 'empty' | 'transport'
   needsIntervention?: boolean
   interventionType?: InterventionType
 }>
@@ -346,26 +345,20 @@ export class AgentOrchestrator {
 
     let promptToSend = effectiveUserText
 
-    // Generate codebase context (GitNexus + BM25 + recency) for relevant files
-    const codebaseContext = await generateCodebaseContext(session.workspacePath, userText)
-
     // Provide ONLY workspace path and project folder tree — no role or format rules.
     const projectTree = `Project Tree:\n\`\`\`\n${buildWorkspaceTree(session.workspacePath)}\n\`\`\``
     const prompts = getAllPrompts()
 
     if (isFirstTurn) {
-      const combinedContext = [projectTree, codebaseContext].filter(Boolean).join('\n\n')
       const baseContext = buildSystemPrompt(
         session.workspacePath,
-        combinedContext || undefined,
+        projectTree || undefined,
         session.customTools,
         prompts.basePrompt.current,
       )
       promptToSend = `${baseContext}\n\n${effectiveUserText}`
     } else {
-      const promptParts = [formatUserPromptContext(session.workspacePath, session.customTools), projectTree]
-      if (codebaseContext) promptParts.push(codebaseContext)
-      promptParts.push(effectiveUserText)
+      const promptParts = [formatUserPromptContext(session.workspacePath, session.customTools), projectTree, effectiveUserText]
       promptToSend = promptParts.join('\n\n')
     }
 

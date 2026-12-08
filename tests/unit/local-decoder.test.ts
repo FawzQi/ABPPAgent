@@ -25,14 +25,8 @@ import {
   isPlaceholderOrUsageCommand,
   isDestructivePartialOverwrite,
   upgradePartialOverwritesToPatches,
-  buildDecoderOllamaTools,
-  nativeToolCallsToEnvelope,
 } from '../../src/main/services/agent/local-decoder'
-import {
-  chatWithTools,
-  parseLfmXmlToolCalls,
-  isLfmModel,
-} from '../../src/main/services/local-llm/ollama-client'
+import { isLfmModel } from '../../src/main/services/local-llm/ollama-client'
 
 describe('local-decoder reference-based extraction and hydration', () => {
   it('extracts code, patch, and bash blocks verbatim into BLOCK_n placeholders', () => {
@@ -526,150 +520,10 @@ Mau saya tambahkan fitur lain?`
     expect(hydratedHtml.toolCalls[0].arguments.TargetFile).toBe('player.html')
   })
 
-  it('parses raw LFM3 XML tool calls and coerces JSON/primitive parameter values', () => {
+  it('detects LFM model names', () => {
     expect(isLfmModel('lfm3')).toBe(true)
     expect(isLfmModel('lfm3:1.7b')).toBe(true)
     expect(isLfmModel('qwen2.5')).toBe(false)
-
-    const xml = [
-      'Sure, I will save the file and verify it.',
-      '<tool_call>',
-      '  <function=write_file>',
-      '    <parameter=path>player.html</parameter>',
-      '    <parameter=block_id>BLOCK_1</parameter>',
-      '  </function>',
-      '</tool_call>',
-      '<tool_call>',
-      '  <function=read_file>',
-      '    <parameter=path>player.py</parameter>',
-      '    <parameter=start_line>10</parameter>',
-      '    <parameter=end_line>50</parameter>',
-      '  </function>',
-      '</tool_call>',
-      '<tool_call>',
-      '  <function=ask_user>',
-      '    <parameter=question>Continue?</parameter>',
-      '    <parameter=options>["Yes", "No"]</parameter>',
-      '  </function>',
-      '</tool_call>',
-    ].join('\n')
-
-    const parsed = parseLfmXmlToolCalls(xml)
-    expect(parsed).toEqual([
-      { name: 'write_file', arguments: { path: 'player.html', block_id: 'BLOCK_1' } },
-      { name: 'read_file', arguments: { path: 'player.py', start_line: 10, end_line: 50 } },
-      { name: 'ask_user', arguments: { question: 'Continue?', options: ['Yes', 'No'] } },
-    ])
-  })
-
-  it('calls Ollama /api/chat with tools (without format) and falls back to XML parsing if leaked in content', async () => {
-    const capturedBodies: any[] = []
-    const mockFetch = vi.fn(async (_url: any, init: any) => {
-      capturedBodies.push(JSON.parse(init.body))
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({
-          message: {
-            content: 'Running script\n<tool_call><function=run_command><parameter=block_id>BLOCK_2</parameter></function></tool_call>',
-            tool_calls: [],
-          },
-        }),
-      }
-    }) as unknown as typeof fetch
-
-    const tools = buildDecoderOllamaTools(['BLOCK_1', 'BLOCK_2'])
-    const res = await chatWithTools({
-      messages: [{ role: 'user', content: 'test' }],
-      tools,
-      fetchImpl: mockFetch,
-    })
-
-    expect(res.ok).toBe(true)
-    expect(capturedBodies).toHaveLength(1)
-    expect(capturedBodies[0].format).toBeUndefined()
-    expect(capturedBodies[0].think).toBe(false)
-    expect(capturedBodies[0].options.temperature).toBe(0.1)
-    expect(Array.isArray(capturedBodies[0].tools)).toBe(true)
-    expect(res.toolCalls).toEqual([{ name: 'run_command', arguments: { block_id: 'BLOCK_2' } }])
-    expect(res.content).toBe('Running script')
-  })
-
-  it('builds decoder tools respecting customTools toggles and converts native toolCalls to envelope', () => {
-    const restricted = buildDecoderOllamaTools(['BLOCK_1'], {
-      ...DEFAULT_CUSTOM_TOOLS_CONFIG,
-      enableFileMutation: false,
-      enableRunCommand: false,
-    })
-    const names = restricted.map((t) => t.function.name)
-    expect(names).not.toContain('write_file')
-    expect(names).not.toContain('apply_patch')
-    expect(names).not.toContain('delete_file')
-    expect(names).not.toContain('run_command')
-    expect(names).toContain('read_file')
-    expect(names).toContain('finish')
-
-    const full = buildDecoderOllamaTools(['BLOCK_1', 'BLOCK_2'])
-    const writeTool = full.find((t) => t.function.name === 'write_file')
-    expect((writeTool?.function.parameters as any).properties.block_id.enum).toEqual(['BLOCK_1', 'BLOCK_2'])
-
-    const tcEnv = nativeToolCallsToEnvelope(
-      [
-        { name: 'write_file', arguments: { path: 'player.html', block_id: 'BLOCK_1' } },
-        { name: 'run_command', arguments: { block_id: 'BLOCK_2' } },
-      ],
-      'Done',
-    )
-    expect(tcEnv.intent).toBe('tool_calls')
-    expect(tcEnv.actions).toHaveLength(2)
-
-    const askEnv = nativeToolCallsToEnvelope(
-      [{ name: 'ask_user', arguments: { question: 'Which port?', options: ['8080', '3000'] } }],
-      '',
-    )
-    expect(askEnv.intent).toBe('ask_user')
-    expect(askEnv.question).toBe('Which port?')
-    expect(askEnv.options).toEqual(['8080', '3000'])
-
-    const finishEnv = nativeToolCallsToEnvelope(
-      [{ name: 'finish', arguments: { summary: 'All set.' } }],
-      '',
-    )
-    expect(finishEnv.intent).toBe('finish')
-    expect(finishEnv.summary).toBe('All set.')
-
-    const emptyEnv = nativeToolCallsToEnvelope([], 'Pure explanation.')
-    expect(emptyEnv.intent).toBe('finish')
-    expect(emptyEnv.summary).toBe('Pure explanation.')
-  })
-
-  it('prunes irrelevant tools and partitions block_id enums by block type when given BlockExtractionResult', () => {
-    const htmlAndBash = extractResponseBlocks(
-      'Save to `player.html`:\n```html\n<!DOCTYPE html><html></html>\n```\nRun check:\n```bash\npython3 -m py_compile player.py\n```',
-    )
-    const prunedTools = buildDecoderOllamaTools(htmlAndBash)
-    const prunedNames = prunedTools.map((t) => t.function.name)
-    expect(prunedNames).toEqual(['write_file', 'run_command'])
-
-    const wfTool = prunedTools.find((t) => t.function.name === 'write_file')
-    const rcTool = prunedTools.find((t) => t.function.name === 'run_command')
-    expect((wfTool?.function.parameters as any).properties.block_id.enum).toEqual(['BLOCK_1'])
-    expect((rcTool?.function.parameters as any).properties.block_id.enum).toEqual(['BLOCK_2'])
-    expect((rcTool?.function.parameters as any).required).toEqual(['block_id'])
-
-    const noBlocks = extractResponseBlocks('Tolong baca file player.py dan cek direktori kerja.')
-    const exploreTools = buildDecoderOllamaTools(noBlocks)
-    const exploreNames = exploreTools.map((t) => t.function.name)
-    expect(exploreNames).toEqual([
-      'delete_file',
-      'run_command',
-      'read_file',
-      'grep_search',
-      'glob',
-      'list_directory',
-      'ask_user',
-      'finish',
-    ])
   })
 
   it('parses bold/heading File directives, fence metadata, and does not misinterpret player.py response as ask_user/finish', async () => {
