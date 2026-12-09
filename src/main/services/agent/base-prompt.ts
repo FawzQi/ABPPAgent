@@ -4,13 +4,13 @@ import { getStorageDir } from '../db/database'
 import type { PromptKey, PromptItemInfo, AllPromptsInfo, BasePromptInfo } from '../../../shared/types'
 
 export const SIMPLE_OUTPUT_FORMAT_HINT = [
-  'When proposing code changes:',
-  '- Put plain `File: <path>` (no bold/markdown) on the line directly above each code block.',
-  '- To edit an existing file, use `<<<<<<< SEARCH` / `=======` / `>>>>>>> REPLACE` with exact original lines (no `// ... rest of code ...` placeholders).',
-  '- For a new file, output the complete file content without `...` placeholders.',
-  '- When outputting a Markdown (`.md`) file that contains inner triple-backtick code blocks, wrap the outer file in 4 backticks (````markdown ... ````) so inner fences stay intact.',
-  '- Put `Run:` directly above any shell command that must be executed now (e.g. install dependencies, syntax/test checks). Put usage examples or interactive/GUI launch commands under `## Usage` or `## Cara pakai` so they are not auto-executed.',
-  '- If you need to inspect other files or search the workspace before editing, just list the file paths to read (or provide a bash search command) and I will return their contents.',
+  'Structure your response into TWO sections whenever workspace actions are needed:',
+  '1) `## Actions` — ONLY executable workspace actions to run right now (or `None` if no actions are needed):',
+  '   - To read/inspect files: list the file paths to read using `Read: <path>` (one per line).',
+  '   - To delete a file: write `Delete: <path>`.',
+  '   - To write/edit a file: put plain `File: <path>` (no bold/markdown) directly above the code block. For existing files, use `<<<<<<< SEARCH` / `=======` / `>>>>>>> REPLACE` with exact original lines (no `...` placeholders). For new files, output complete file content. Wrap `.md` files containing inner triple-backtick blocks in 4 backticks (````markdown ... ````).',
+  '   - To execute a shell command now (install, build, test, grep, or post-edit verification): put `Run:` directly above the bash block or `Run: <command>` INSIDE `## Actions` (never inside `## Report`).',
+  '2) `## Report` — All explanations, audit findings, quoted code excerpts, or `## Usage` examples. Do NOT place `File:`, `Read:`, `Delete:`, or `Run:` directives inside `## Report` — code blocks there are read-only documentation and will NOT be written to disk or executed.',
   '- Do not end with optional follow-up offers (e.g. "Would you like me to add X?" / "Mau saya tambahkan fitur lain?") — only ask a question if you are genuinely blocked and cannot produce the solution yet.',
 ].join('\n')
 

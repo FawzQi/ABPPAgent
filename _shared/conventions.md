@@ -17,25 +17,24 @@ Stable factory rules for editing ABPPAgent. Referenced from [AGENTS.md](../AGENT
   - `tsconfig.json`: `src/renderer`, `src/shared`, preload `.d.ts`.
   - `strict` and `verbatimModuleSyntax` are enabled; type-only imports must use `import type`.
 
-## IPC 5-File Sync Contract
+## IPC Sync Contract
 
-Renderer talks to main **only** through `window.agentApi` and never imports Electron APIs. Every IPC addition or signature change must update all five files together:
+Renderer talks to main **only** through `window.agentApi` and never imports Electron APIs. Every IPC addition or signature change must update these four files together (`src/preload/index.d.ts` re-exports `AgentApi` automatically):
 
 1. `src/shared/ipc-channels.ts` (channel constants)
 2. `src/shared/types.ts` (`AgentApi` interface + DTO types)
 3. `src/preload/index.ts` (`ipcRenderer.invoke` / event bridge)
 4. `src/main/ipc.ts` (`ipcMain.handle` + event broadcasts)
-5. `src/preload/index.d.ts` (`window.agentApi` global type)
+5. `src/preload/index.d.ts` (global `window.agentApi` binding — only touch if adding a new global)
 
 ## Adding or Changing an Agent Tool
 
-Tool definitions live in two primary places plus parser/permission wiring:
+`src/main/services/tools/registry.ts` (`TOOL_REGISTRY`) is the **single source of truth** for tool metadata; the prompt menu (`prompt.ts#renderToolMenu`), parser required-parameter table, workspace path validation, and mutating classification all derive from it. Adding or changing a tool touches:
 
-1. Model-facing schema: `src/main/services/agent/prompt.ts` (`getAvailableToolsList`)
+1. Metadata & schema: `src/main/services/tools/registry.ts` (`TOOL_REGISTRY`)
 2. Real dispatch: `src/main/services/agent/orchestrator.ts` (`processToolCall`)
-3. Normalization & required args: `src/main/services/agent/parser.ts` (`TOOL_NAME_ALIASES`, `TOOL_PARAMETER_ALLOWLIST`, `TOOL_REQUIRED_PARAMETERS`, `getToolCorrectionExample`)
-4. Permission rules: `src/main/services/agent/permissions.ts` (`PermissionGateway.evaluate`)
-5. Toggleable settings (if applicable): `src/main/services/tools/custom-tools.ts` and `src/shared/types.ts`
+3. Parameter/name aliases (only if needed): `src/main/services/agent/parser.ts` (`TOOL_NAME_ALIASES`, `TOOL_PARAMETER_ALLOWLIST`, `getToolCorrectionExample`)
+4. Permission / toggle rules (if gated): `src/main/services/agent/permissions.ts` (`PermissionGateway.evaluate`), `src/main/services/tools/custom-tools.ts`, and `src/shared/types.ts`
 
 ## Code Style & UI
 

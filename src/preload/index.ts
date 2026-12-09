@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 import { IPC_CHANNELS } from '@shared/ipc-channels'
 import type {
   AgentApi,
+  AgentActivityStatus,
   Session,
   TimelineItem,
   WebChatTargetId,
@@ -155,8 +156,8 @@ const agentApi: AgentApi = {
     ipcRenderer.on(IPC_CHANNELS.EVENT_TERMINAL_CHUNK, handler)
     return () => ipcRenderer.removeListener(IPC_CHANNELS.EVENT_TERMINAL_CHUNK, handler)
   },
-  onAgentStatusChange: (callback: (data: { sessionId: string; status: Session['status'] }) => void) => {
-    const handler = (_event: any, data: { sessionId: string; status: Session['status'] }) => callback(data)
+  onAgentStatusChange: (callback: (data: AgentActivityStatus) => void) => {
+    const handler = (_event: any, data: AgentActivityStatus) => callback(data)
     ipcRenderer.on(IPC_CHANNELS.EVENT_AGENT_STATUS_CHANGE, handler)
     return () => ipcRenderer.removeListener(IPC_CHANNELS.EVENT_AGENT_STATUS_CHANGE, handler)
   },

@@ -12,6 +12,7 @@ import { getStorageDir, writeJsonAtomic, readJsonSafe } from '../db/database'
 
 interface StoredAiSettings {
   enabled: boolean
+  alwaysAskWebChat?: boolean
   method: FileSuggestionSettings['method']
   provider: AiProviderId
   modelByProvider: Partial<Record<AiProviderId, string>>
@@ -29,6 +30,7 @@ function readStored(): StoredAiSettings {
   const filePath = getSettingsFile()
   return readJsonSafe<StoredAiSettings>(filePath, {
     enabled: DEFAULT_FILE_SUGGESTION_SETTINGS.enabled,
+    alwaysAskWebChat: DEFAULT_FILE_SUGGESTION_SETTINGS.alwaysAskWebChat,
     method: DEFAULT_FILE_SUGGESTION_SETTINGS.method,
     provider: DEFAULT_FILE_SUGGESTION_SETTINGS.provider,
     modelByProvider: { ...DEFAULT_FILE_SUGGESTION_SETTINGS.modelByProvider },
@@ -77,6 +79,7 @@ export async function getFileSuggestionSettings(): Promise<FileSuggestionSetting
 
   return {
     enabled: stored.enabled ?? DEFAULT_FILE_SUGGESTION_SETTINGS.enabled,
+    alwaysAskWebChat: stored.alwaysAskWebChat ?? DEFAULT_FILE_SUGGESTION_SETTINGS.alwaysAskWebChat ?? false,
     method: stored.method ?? DEFAULT_FILE_SUGGESTION_SETTINGS.method,
     provider: stored.provider ?? DEFAULT_FILE_SUGGESTION_SETTINGS.provider,
     modelByProvider: { ...DEFAULT_FILE_SUGGESTION_SETTINGS.modelByProvider, ...stored.modelByProvider },
@@ -94,6 +97,9 @@ export async function saveFileSuggestionSettings(
 
   if (typeof request.enabled === 'boolean') {
     stored.enabled = request.enabled
+  }
+  if (typeof request.alwaysAskWebChat === 'boolean') {
+    stored.alwaysAskWebChat = request.alwaysAskWebChat
   }
   if (request.method) {
     stored.method = request.method

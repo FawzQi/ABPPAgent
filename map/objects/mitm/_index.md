@@ -2,6 +2,8 @@
 # Mitm
 
 - [Coordinator LLM Client](coordinator-client.md) (verified)
+- [Gemini Decision Client](decision-client.md) (verified)
+- [Decision File Selector](file-selector.md) (verified)
 - [Local Response Decoder & Follow-Up Decider](local-decoder.md) (verified)
 - [MITM Coordinator](mitm-coordinator.md) (verified)
 - [Ollama Local LLM Client](ollama-client.md) (verified)

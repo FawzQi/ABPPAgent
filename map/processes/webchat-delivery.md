@@ -1,8 +1,8 @@
 ---
 type: process
 status: verified
-verified_date: 2026-12-08
-verified_commit: 35ae1c8
+verified_date: 2026-12-10
+verified_commit: 8b620d9
 consumes:
   - ../objects/webchat/web-chat-service.md
   - ../objects/webchat/prompt-delivery.md
@@ -26,11 +26,11 @@ Consumer web chat UIs lack API guarantees; gating on `needsIntervention` and `di
 
 ## Steps
 
-1. Wait for cooldown timer (`cooldownExpiresAt`) (`src/main/services/agent/orchestrator.ts:681-686`).
-2. Call `sendToWebChat` (`src/main/services/web-chat/prompt-delivery.ts:1586`) using `getWebChatProfile(targetId)` and session chat key.
-3. If `!sendResult.ok && sendResult.needsIntervention`, pause session immediately and notify user (`src/main/services/agent/orchestrator.ts:716-741`).
-4. If `sendResult.diagnostic && !sendResult.ok`, call `recordProviderFailure` and try `pickFallbackTarget` + `buildResumeBlock` (or retry up to 3 times) (`src/main/services/agent/orchestrator.ts:743-806`).
-5. On success, call `recordProviderSuccess` and hand `sendResult.text` to the decoder (`src/main/services/agent/orchestrator.ts:838-861`).
+1. Wait for cooldown timer (`cooldownExpiresAt`) (`src/main/services/agent/orchestrator.ts:770-795`).
+2. Call `sendToWebChat` (`src/main/services/web-chat/prompt-delivery.ts:1581`) using `getWebChatProfile(targetId)` and session chat key.
+3. If `!sendResult.ok && sendResult.needsIntervention`, pause session immediately and notify user (`src/main/services/agent/orchestrator.ts:810-835`).
+4. If `sendResult.diagnostic && !sendResult.ok`, call `recordProviderFailure` and try `pickFallbackTarget` + `buildResumeBlock` (or retry up to 3 times) (`src/main/services/agent/orchestrator.ts:840-885`).
+5. On success, call `recordProviderSuccess` and hand `sendResult.text` to the decoder (`src/main/services/agent/local-decoder.ts:2112`).
 
 ## If you change this
 

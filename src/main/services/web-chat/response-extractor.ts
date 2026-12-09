@@ -60,7 +60,6 @@ export function buildCleanAssistantTextFunction(profile: WebChatProfile): string
     'p','div','section','article','header','footer','main','aside','nav',
     'h1','h2','h3','h4','h5','h6','li','ul','ol','blockquote','table','thead','tbody','tr','hr','figure','figcaption','dl','dt','dd'
   ]);
-  const FENCE = '\\x60\\x60\\x60';
   const BACKTICK = '\\x60';
 
   const cleanAssistantText = (node) => {
@@ -148,7 +147,10 @@ export function buildCleanAssistantTextFunction(profile: WebChatProfile): string
             const dataLang = n.getAttribute && n.getAttribute('data-language');
             if (dataLang) lang = dataLang;
           }
-          out.push('\\n\\n' + FENCE + lang + '\\n' + codeText + '\\n' + FENCE + '\\n');
+          const backtickRuns = codeText.match(/\\x60+/g);
+          const maxRun = backtickRuns ? Math.max(...backtickRuns.map((s) => s.length)) : 0;
+          const fence = BACKTICK.repeat(Math.max(3, maxRun + 1));
+          out.push('\\n\\n' + fence + lang + '\\n' + codeText + '\\n' + fence + '\\n');
           return;
         }
 

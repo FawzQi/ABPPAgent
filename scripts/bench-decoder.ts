@@ -266,6 +266,46 @@ const CASES: BenchCase[] = [
       return { pass, detail: `patches=${patches.length}/3, runs=${rcs.length} (usage=${ranUsage})` }
     },
   },
+  {
+    id: 'R10_audit_quoted_snippets_blocked_reads',
+    suite: 'new',
+    userTask: 'audit apakah dokumentasi chatbot sesuai dengan kode nyata',
+    rawResponse: [
+      '## Hasil audit',
+      'Faktanya di `services/chatbot-worker/src/index.ts`:',
+      '- Baris 156-158:',
+      '```ts',
+      'if (!result) {',
+      '  result = await askWorkersAI(prompt, relevantChunks, c.env?.AI, deadlineMs);',
+      '}',
+      '```',
+      'Faktanya `index.ts` baris 122-150:',
+      '```ts',
+      'const rerankMode = (c.env?.RERANK_MODE || "rrf").toLowerCase();',
+      '...',
+      'relevantChunks = rrfRerank(candidates, 6);',
+      '```',
+      'Saya terblokir untuk menyelesaikan audit. Silakan kirim file berikut:',
+      '- `services/chatbot-worker/src/gemini.ts`',
+      '- `services/chatbot-worker/src/workersAI.ts`',
+      '- `services/chatbot-worker/src/rerank.ts`',
+      '',
+      'Perintah bantu:',
+      '```bash',
+      'wc -c services/chatbot-worker/src/knowledge.json',
+      '```',
+    ].join('\n'),
+    check: (p) => {
+      const writes = p.toolCalls.filter((c) => c.name === 'write_file' || c.name === 'replace_file_content' || c.name === 'apply_patch')
+      const reads = p.toolCalls.filter((c) => c.name === 'read_file').map((c) => String(c.arguments?.AbsolutePath))
+      const runs = p.toolCalls.filter((c) => c.name === 'run_command')
+      const hasRequestedReads =
+        reads.includes('services/chatbot-worker/src/gemini.ts') &&
+        reads.includes('services/chatbot-worker/src/workersAI.ts')
+      const pass = !p.finished && writes.length === 0 && (hasRequestedReads || runs.length > 0)
+      return { pass, detail: `writes=${writes.length}, reads=[${reads.join(',')}], runs=${runs.length}, finished=${p.finished}` }
+    },
+  },
 ]
 
 interface Target {

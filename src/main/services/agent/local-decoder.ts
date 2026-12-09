@@ -10,6 +10,7 @@ import {
   type CoordinatorStructuredRequest,
   type CoordinatorStructuredResult,
 } from '../local-llm/coordinator-client'
+import { callGeminiDecision, type DecisionQuestion } from '../local-llm/decision-client'
 import { isVerificationCommand } from './verification'
 import { MAX_NON_FILE_RESULT_CHARS, MAX_TURN_RESULTS_CHARS } from './budget'
 
@@ -163,6 +164,85 @@ export function extractExplicitFileDirective(line: string): string {
 
 export function hasExplicitFileDirective(text: string): boolean {
   return text.split(/\r?\n/).some((line) => extractExplicitFileDirective(line).length > 0)
+}
+
+export function extractExplicitReadDirective(line: string): string {
+  const stripped = line
+    .trim()
+    .replace(/^(?:>+\s*|#{1,6}\s+|[-*]\s+)+/, '')
+    .replace(/^(?:\*\*|__|`)+/, '')
+    .trim()
+  const match = stripped.match(/^Read\s*:\s*(.+)$/i)
+  if (!match) return ''
+  const rest = match[1]
+    .trim()
+    .replace(/^(?:\*\*|__)+/, '')
+    .replace(/(?:\*\*|__)+$/, '')
+    .trim()
+  return isValidDecodedFilePath(rest)
+}
+
+export function extractExplicitDeleteDirective(line: string): string {
+  const stripped = line
+    .trim()
+    .replace(/^(?:>+\s*|#{1,6}\s+|[-*]\s+)+/, '')
+    .replace(/^(?:\*\*|__|`)+/, '')
+    .trim()
+  const match = stripped.match(/^Delete\s*:\s*(.+)$/i)
+  if (!match) return ''
+  const rest = match[1]
+    .trim()
+    .replace(/^(?:\*\*|__)+/, '')
+    .replace(/(?:\*\*|__)+$/, '')
+    .trim()
+  return isValidDecodedFilePath(rest)
+}
+
+export function hasExplicitReadOrDeleteDirective(text: string): boolean {
+  return text
+    .split(/\r?\n/)
+    .some((line) => extractExplicitReadDirective(line).length > 0 || extractExplicitDeleteDirective(line).length > 0)
+}
+
+export function sliceActionsSection(skeleton: string): {
+  scopedSkeleton: string
+  hasActionsSection: boolean
+  allowedBlockIds: Set<string>
+} {
+  const lines = skeleton.split(/\r?\n/)
+  let startIdx = -1
+  let startLevel = 0
+
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].trim().match(/^(#{1,3})\s+(?:(?:\d+[.)]\s*)?)(?:Actions?|Eksekusi|Aksi)\b/i)
+    if (m) {
+      startIdx = i + 1
+      startLevel = m[1].length
+      break
+    }
+  }
+
+  if (startIdx === -1) {
+    return { scopedSkeleton: skeleton, hasActionsSection: false, allowedBlockIds: new Set() }
+  }
+
+  let endIdx = lines.length
+  for (let i = startIdx; i < lines.length; i++) {
+    const hm = lines[i].trim().match(/^(#{1,6})\s+/)
+    if (hm && hm[1].length <= startLevel) {
+      endIdx = i
+      break
+    }
+  }
+
+  const scopedSkeleton = lines.slice(startIdx, endIdx).join('\n').trim()
+  const allowedBlockIds = new Set<string>()
+  const blockRe = /\[(BLOCK_\d+)\s+\(/g
+  let bm: RegExpExecArray | null
+  while ((bm = blockRe.exec(scopedSkeleton)) !== null) {
+    allowedBlockIds.add(bm[1])
+  }
+  return { scopedSkeleton, hasActionsSection: true, allowedBlockIds }
 }
 
 function extractFilePathFromFenceMeta(meta?: string): string {
@@ -341,15 +421,31 @@ export function extractResponseBlocks(rawText: string): BlockExtractionResult {
     const rawLang = (openMatch[2] || '').trim().toLowerCase()
     const fenceMeta = openMatch[3]
 
-    // Find matching closing fence (same char, length >= opening fence length)
+    // Find matching closing fence (same char, length >= opening fence length).
+    // Track open SEARCH/REPLACE hunks so an inner ``` line inside a patch hunk
+    // never prematurely closes a 3-backtick outer fence.
     let closeIdx = -1
+    let firstFenceCloseIdx = -1
+    let inSearchReplace = false
     for (let j = i + 1; j < cleanedLines.length; j++) {
       const t = cleanedLines[j].trim()
+      if (/^<{5,}\s*SEARCH\s*$/.test(t)) {
+        inSearchReplace = true
+        continue
+      }
+      if (/^>{5,}\s*REPLACE\s*$/.test(t)) {
+        inSearchReplace = false
+        continue
+      }
       if (t.length >= fenceLen && t[0] === fenceChar && [...t].every((ch) => ch === fenceChar)) {
-        closeIdx = j
-        break
+        if (firstFenceCloseIdx === -1) firstFenceCloseIdx = j
+        if (!inSearchReplace) {
+          closeIdx = j
+          break
+        }
       }
     }
+    if (closeIdx === -1) closeIdx = firstFenceCloseIdx
 
     if (closeIdx === -1) {
       outLines.push(line)
@@ -832,9 +928,42 @@ export function extractDeterministicFileAndBashCalls(
   const patchHunksByFile = new Map<string, PatchHunk[]>()
   const fileOrder: string[] = []
   const fileWrites: { path: string; content: string }[] = []
+  const readPaths: string[] = []
+  const deletePaths: string[] = []
   const bashCommands: string[] = []
+  const seenReads = new Set<string>()
+  const seenDeletes = new Set<string>()
+  const seenBash = new Set<string>()
+  const pushBash = (cmd: string) => {
+    if (!seenBash.has(cmd)) {
+      seenBash.add(cmd)
+      bashCommands.push(cmd)
+    }
+  }
 
-  for (const line of extraction.skeleton.split(/\r?\n/)) {
+  const { scopedSkeleton, hasActionsSection, allowedBlockIds } = sliceActionsSection(extraction.skeleton)
+
+  for (const line of scopedSkeleton.split(/\r?\n/)) {
+    const readDirective = extractExplicitReadDirective(line)
+    if (readDirective) {
+      if (!seenReads.has(readDirective)) {
+        seenReads.add(readDirective)
+        readPaths.push(readDirective)
+      }
+      pendingFile = ''
+      continue
+    }
+
+    const deleteDirective = extractExplicitDeleteDirective(line)
+    if (deleteDirective) {
+      if (allowMutation && !seenDeletes.has(deleteDirective)) {
+        seenDeletes.add(deleteDirective)
+        deletePaths.push(deleteDirective)
+      }
+      pendingFile = ''
+      continue
+    }
+
     const fileDirective = extractExplicitFileDirective(line)
     if (fileDirective) {
       pendingFile = fileDirective
@@ -859,7 +988,7 @@ export function extractDeterministicFileAndBashCalls(
     const inlineRun = extractInlineRunCommand(line)
     if (inlineRun) {
       if (allowRun && !isInteractiveGuiUsageBlock(inlineRun, allCodeBlocks)) {
-        bashCommands.push(inlineRun)
+        pushBash(inlineRun)
       }
       pendingFile = ''
       pendingRunDirective = false
@@ -897,7 +1026,7 @@ export function extractDeterministicFileAndBashCalls(
         const skipUsage = inUsageSection && !pendingRunDirective
         const skipGui = !pendingRunDirective && isInteractiveGuiUsageBlock(block.content, allCodeBlocks)
         if (allowRun && !skipUsage && !skipGui && !isPlaceholderOrUsageCommand(block.content)) {
-          bashCommands.push(block.content)
+          pushBash(block.content)
         }
         pendingFile = ''
         pendingRunDirective = false
@@ -905,7 +1034,68 @@ export function extractDeterministicFileAndBashCalls(
     }
   }
 
+  // Salvage explicit `Run:` verification directives accidentally placed inside `## Report`
+  // when `## Actions` is active (not `None`). Bare code/bash blocks inside `## Report` remain ignored.
+  if (
+    hasActionsSection &&
+    allowRun &&
+    !/^(?:[-*]\s*)?(?:none|tidak ada|n\/a)\.?$/i.test(scopedSkeleton.trim())
+  ) {
+    let reportInUsage = false
+    let reportPendingRun = false
+    for (const line of extraction.skeleton.split(/\r?\n/)) {
+      if (isDocumentationHeading(line)) {
+        reportInUsage = true
+        reportPendingRun = false
+        continue
+      }
+      if (/^#{1,6}\s+/.test(line.trim())) {
+        reportInUsage = false
+        reportPendingRun = false
+        continue
+      }
+      if (reportInUsage) continue
+
+      const inlineRun = extractInlineRunCommand(line)
+      if (inlineRun) {
+        if (!isInteractiveGuiUsageBlock(inlineRun, allCodeBlocks)) {
+          pushBash(inlineRun)
+        }
+        reportPendingRun = false
+        continue
+      }
+      if (isExplicitRunDirective(line)) {
+        reportPendingRun = true
+        continue
+      }
+      if (!reportPendingRun) continue
+
+      const blockRe = /\[(BLOCK_\d+)\s+\(/g
+      let blockMatch: RegExpExecArray | null
+      let consumed = false
+      while ((blockMatch = blockRe.exec(line)) !== null) {
+        const blockId = blockMatch[1]
+        if (allowedBlockIds.has(blockId)) continue
+        const block = extraction.blocks.get(blockId)
+        if (block && block.type === 'bash' && !isPlaceholderOrUsageCommand(block.content)) {
+          pushBash(block.content)
+          consumed = true
+        }
+      }
+      if (consumed || line.trim().length > 0) {
+        reportPendingRun = false
+      }
+    }
+  }
+
   const toolCalls = appendPatchOrWriteCalls(patchHunksByFile, fileOrder, fileWrites, makeId)
+
+  for (const rp of readPaths) {
+    toolCalls.push({ id: makeId(), name: 'read_file', arguments: { AbsolutePath: rp } })
+  }
+  for (const dp of deletePaths) {
+    toolCalls.push({ id: makeId(), name: 'delete_file', arguments: { TargetFile: dp } })
+  }
 
   for (const cmd of bashCommands) {
     toolCalls.push({
@@ -1338,7 +1528,10 @@ function classifyBashBlockDirectives(extraction: BlockExtractionResult): {
 }
 
 function hasSideReadOrDeleteSignal(skeleton: string): boolean {
-  const hasVerb = /\b(?:hapus|delete|remove|buang|bersihkan|baca|membaca|periksa|read|inspect)\b/i.test(skeleton)
+  const hasVerb =
+    /\b(?:hapus|delete|remove|buang|bersihkan|baca|membaca|periksa|read|inspect|kirim|butuh|perlu|terblokir|tersedia|tunjukkan|lihat|send|need|blocked|show|provide|share)\b/i.test(
+      skeleton,
+    )
   const hasPathLike = /`?[A-Za-z0-9_./-]+\.[a-z0-9]{1,6}`?/i.test(skeleton)
   return hasVerb && hasPathLike
 }
@@ -1355,12 +1548,40 @@ function extractAllInlineRunCommands(skeleton: string, codeBlocks: ExtractedBloc
 }
 
 const DIAGRAM_OR_TREE_BLOCK_RE = /(?:├──|└──|│\s|─►|──►|^\s*[A-Za-z0-9_./-]+\/\s*$)/m
+const ELLIPSIS_LINE_RE = /^\s*(?:\.{3}|\/\/\s*\.{3}|#\s*\.{3})\s*$/m
+const QUOTED_EXCERPT_PROSE_RE =
+  /\b(?:faktanya|baris\s+\d|lines?\s+\d|excerpt|potongan|cuplikan|currently\s+in|found\s+in|existing\s+code|kode\s+(?:saat\s+ini|nyata))\b/i
 
 function isNonFileDiagramBlock(block: ExtractedBlock): boolean {
   if (block.type !== 'code' || block.filePath) return false
   const lang = block.lang.toLowerCase()
   if (lang !== 'text' && lang !== 'txt' && lang !== 'plaintext' && lang !== 'ascii') return false
   return DIAGRAM_OR_TREE_BLOCK_RE.test(block.content)
+}
+
+function isQuotedOrEllipsisCodeBlock(block: ExtractedBlock, skeleton: string): boolean {
+  if (block.type !== 'code' || block.filePath) return false
+  const lines = skeleton.split(/\r?\n/)
+  const token = `[${block.id} (`
+  const lineIdx = lines.findIndex((l) => l.includes(token))
+  // If an explicit `File:` directive appears right above the block, respect it.
+  if (lineIdx > 0) {
+    for (let j = lineIdx - 1; j >= Math.max(0, lineIdx - 3); j--) {
+      if (extractExplicitFileDirective(lines[j])) return false
+    }
+  }
+  if (ELLIPSIS_LINE_RE.test(block.content)) return true
+  if (lineIdx > 0) {
+    const contextLines: string[] = []
+    for (let j = lineIdx - 1; j >= Math.max(0, lineIdx - 4); j--) {
+      const t = lines[j].trim()
+      if (!t) continue
+      contextLines.push(t)
+      if (contextLines.length >= 2) break
+    }
+    if (QUOTED_EXCERPT_PROSE_RE.test(contextLines.join(' '))) return true
+  }
+  return false
 }
 
 export async function decodeWithGatedNarrowDecoders(
@@ -1382,23 +1603,35 @@ export async function decodeWithGatedNarrowDecoders(
   const chatFn: StructuredChatFn = options.structuredChatFn ?? coordinatorChatStructured
   const config = { backend: options.backend ?? 'auto', ollama: options.ollamaConfig }
 
+  const { scopedSkeleton, hasActionsSection, allowedBlockIds } = sliceActionsSection(extraction.skeleton)
+  const effectiveSkeleton = hasActionsSection ? scopedSkeleton : extraction.skeleton
   const skeletonInput =
-    extraction.skeleton.length > 16_000
-      ? `${extraction.skeleton.slice(0, 12_000)}\n\n...[truncated prose]...\n\n${extraction.skeleton.slice(-3_500)}`
-      : extraction.skeleton
+    effectiveSkeleton.length > 16_000
+      ? `${effectiveSkeleton.slice(0, 12_000)}\n\n...[truncated prose]...\n\n${effectiveSkeleton.slice(-3_500)}`
+      : effectiveSkeleton
   const taskLine = options.userTask?.trim() ? `User Task: ${options.userTask.trim().slice(0, 1_500)}\n` : ''
 
-  const allBlocks = [...extraction.blocks.values()]
+  const allBlocks = [...extraction.blocks.values()].filter(
+    (b) => !hasActionsSection || allowedBlockIds.has(b.id),
+  )
   const allCodeBlocks = allBlocks.filter((b) => b.type === 'code')
   const codeAndPatchIds = allBlocks
-    .filter((b) => (b.type === 'code' || b.type === 'patch') && !isNonFileDiagramBlock(b))
+    .filter(
+      (b) =>
+        (b.type === 'code' || b.type === 'patch') &&
+        !isNonFileDiagramBlock(b) &&
+        !isQuotedOrEllipsisCodeBlock(b, effectiveSkeleton),
+    )
     .map((b) => b.id)
   const allBashBlocks = allBlocks.filter((b) => b.type === 'bash')
 
   // Deterministic pre-filtering of bash blocks:
   // - Blocks with explicit `Run:` directive above them execute deterministically (0ms, no LLM needed)
   // - Blocks under usage headings, placeholders, or interactive GUI launches are skipped deterministically
-  const { docSkippedBash, explicitRunBash } = classifyBashBlockDirectives(extraction)
+  const { docSkippedBash, explicitRunBash } = classifyBashBlockDirectives({
+    ...extraction,
+    skeleton: effectiveSkeleton,
+  })
   const deterministicRunBashBlocks = allBashBlocks.filter(
     (b) => explicitRunBash.has(b.id) && !isPlaceholderOrUsageCommand(b.content),
   )
@@ -1412,8 +1645,16 @@ export async function decodeWithGatedNarrowDecoders(
     )
     .map((b) => b.id)
 
-  // Always extract deterministic inline `Run:` commands across all branches (0ms)
-  const inlineRuns = allowRun ? extractAllInlineRunCommands(extraction.skeleton, allCodeBlocks) : []
+  // Always extract deterministic inline `Run:`, `Read:`, and `Delete:` commands across all branches (0ms)
+  const inlineRuns = allowRun ? extractAllInlineRunCommands(effectiveSkeleton, allCodeBlocks) : []
+  const explicitReads: string[] = []
+  const explicitDeletes: string[] = []
+  for (const line of effectiveSkeleton.split(/\r?\n/)) {
+    const rp = extractExplicitReadDirective(line)
+    if (rp && !explicitReads.includes(rp)) explicitReads.push(rp)
+    const dp = extractExplicitDeleteDirective(line)
+    if (allowMutation && dp && !explicitDeletes.includes(dp)) explicitDeletes.push(dp)
+  }
 
   const toolCalls: ToolCall[] = []
   let seq = 1
@@ -1429,8 +1670,8 @@ export async function decodeWithGatedNarrowDecoders(
               {
                 role: 'system',
                 content: [
-                  'You are a file-path mapper. For EVERY listed code/patch BLOCK_ID in the Web Chat response, extract the exact target file path mentioned for it (strip "File:" prefix, markdown bold, or backticks).',
-                  'If a code block is ONLY an illustrative example in an explanation/tutorial and NO file path is mentioned to create or edit, set "path" to "" (empty string). Never invent a filename.',
+                  'You are a file-path mapper. For EVERY listed code/patch BLOCK_ID in the Web Chat response, extract the exact target file path mentioned to CREATE or EDIT (strip "File:" prefix, markdown bold, or backticks).',
+                  'If a code block is ONLY an illustrative example, tutorial snippet, or QUOTED evidence from an existing file (e.g. "Faktanya di index.ts baris 122-150:" in an audit report) rather than a proposed file write/edit, set "path" to "" (empty string). Never invent a filename.',
                   'Include each block_id at most once.',
                 ].join('\n'),
               },
@@ -1462,44 +1703,96 @@ export async function decodeWithGatedNarrowDecoders(
         : Promise.resolve(null)
 
     // Gate 2: Pure Binary Bash Classifier (only on non-usage, non-placeholder bash blocks)
+    // Prefer gemini-decision-1 (200 RPM, 0 output tokens) when in Gemini/auto mode;
+    // fall back seamlessly to Flash-Lite / Ollama on error, missing key, or low confidence.
     const bashPromise =
       allowRun && candidateBashIds.length > 0
-        ? chatFn<{ decisions: Array<{ block_id: string; action: 'execute_now' | 'ignore_usage' }> }>({
-            messages: [
-              {
-                role: 'system',
-                content: [
-                  'You are a bash-block classifier. For EVERY listed bash BLOCK_ID, decide:',
-                  '- "execute_now": dependency installation (pip/npm/apt/venv), build, typecheck, syntax check, or test commands that should run right now.',
-                  '- "ignore_usage": usage/documentation examples, dev servers (`npm run dev`), server launches (`--port`), interactive GUI launches, or commands with placeholders.',
-                  'Include each block_id at most once.',
-                ].join('\n'),
-              },
-              {
-                role: 'user',
-                content: `${taskLine}Current OS platform: ${process.platform}.\nBash blocks to classify: ${candidateBashIds.join(', ')}\n\n=== WEB CHAT RESPONSE ===\n${skeletonInput}`,
-              },
-            ],
-            schema: {
-              type: 'object',
-              properties: {
-                decisions: {
-                  type: 'array',
-                  items: {
-                    type: 'object',
-                    properties: {
-                      block_id: { type: 'string', enum: candidateBashIds },
-                      action: { type: 'string', enum: ['execute_now', 'ignore_usage'] },
+        ? (async (): Promise<
+            CoordinatorStructuredResult<{ decisions: Array<{ block_id: string; action: 'execute_now' | 'ignore_usage' }> }>
+          > => {
+            if (config.backend !== 'ollama' && !options.structuredChatFn) {
+              const questions: Record<string, DecisionQuestion> = {}
+              for (const bid of candidateBashIds) {
+                questions[bid] = {
+                  type: 'choice',
+                  instructions: `Should bash block [${bid}] be executed right now by the agent or ignored as documentation/usage?`,
+                  criteria: {
+                    execute_now:
+                      'Dependency installation (pip/npm/apt/venv), build, typecheck, syntax check, grep/inspection, or test commands that should run right now.',
+                    ignore_usage:
+                      'Usage/documentation examples, dev servers (npm run dev), server launches (--port), interactive GUI launches, or commands with placeholders.',
+                  },
+                }
+              }
+              const dec = await callGeminiDecision({
+                input: `${taskLine}Current OS platform: ${process.platform}.\n\n=== WEB CHAT RESPONSE ===\n${skeletonInput}`,
+                questions,
+                signal: options.signal,
+              })
+              if (dec.ok && dec.answers) {
+                const decisions: Array<{ block_id: string; action: 'execute_now' | 'ignore_usage' }> = []
+                let allConfident = true
+                for (const bid of candidateBashIds) {
+                  const ans = dec.answers[bid]
+                  if (
+                    !ans ||
+                    (ans.choice !== 'execute_now' && ans.choice !== 'ignore_usage') ||
+                    (typeof ans.confidence === 'number' && ans.confidence < 0.7)
+                  ) {
+                    allConfident = false
+                    break
+                  }
+                  decisions.push({ block_id: bid, action: ans.choice })
+                }
+                if (allConfident && decisions.length === candidateBashIds.length) {
+                  return {
+                    ok: true,
+                    data: { decisions },
+                    provider: 'gemini',
+                    model: 'gemini-decision-1',
+                    durationMs: dec.durationMs,
+                  }
+                }
+              }
+            }
+
+            return chatFn<{ decisions: Array<{ block_id: string; action: 'execute_now' | 'ignore_usage' }> }>({
+              messages: [
+                {
+                  role: 'system',
+                  content: [
+                    'You are a bash-block classifier. For EVERY listed bash BLOCK_ID, decide:',
+                    '- "execute_now": dependency installation (pip/npm/apt/venv), build, typecheck, syntax check, or test commands that should run right now.',
+                    '- "ignore_usage": usage/documentation examples, dev servers (`npm run dev`), server launches (`--port`), interactive GUI launches, or commands with placeholders.',
+                    'Include each block_id at most once.',
+                  ].join('\n'),
+                },
+                {
+                  role: 'user',
+                  content: `${taskLine}Current OS platform: ${process.platform}.\nBash blocks to classify: ${candidateBashIds.join(', ')}\n\n=== WEB CHAT RESPONSE ===\n${skeletonInput}`,
+                },
+              ],
+              schema: {
+                type: 'object',
+                properties: {
+                  decisions: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        block_id: { type: 'string', enum: candidateBashIds },
+                        action: { type: 'string', enum: ['execute_now', 'ignore_usage'] },
+                      },
+                      required: ['block_id', 'action'],
                     },
-                    required: ['block_id', 'action'],
                   },
                 },
+                required: ['decisions'],
               },
-              required: ['decisions'],
-            },
-            config,
-            signal: options.signal,
-          })
+              config,
+              signal: options.signal,
+            })
+          })()
         : Promise.resolve(null)
 
     // Gate 3: Side-Action Extractor (only when prose signals extra read/delete actions alongside code blocks)
@@ -1509,8 +1802,8 @@ export async function decodeWithGatedNarrowDecoders(
             {
               role: 'system',
               content: [
-                'Extract ONLY additional workspace file paths that the assistant explicitly asks to READ or DELETE in prose (NOT the files being written as code blocks).',
-                '- read_paths: files the assistant says it needs to read/inspect (e.g. "perlu membaca X", "read X"). Empty [] if none.',
+                'Extract ONLY additional workspace file paths that the assistant explicitly asks to READ/INSPECT/SEND or DELETE in prose (NOT the files being written as code blocks).',
+                '- read_paths: files the assistant says it needs to read, inspect, or asks the user to send/provide because it is blocked (e.g. "perlu membaca X", "Silakan kirim file berikut: X", "perlu X", "read X"). Empty [] if none.',
                 '- delete_paths: files the assistant explicitly asks to delete/remove (e.g. "hapus X", "delete X"). Empty [] if none.',
                 'Do NOT include files that have [BLOCK_N] code blocks attached to them.',
               ].join('\n'),
@@ -1613,9 +1906,24 @@ export async function decodeWithGatedNarrowDecoders(
 
     toolCalls.push(...appendPatchOrWriteCalls(patchHunksByFile, patchFileOrder, fileWrites, makeId))
 
-    // Gate 3 side read/delete actions (excluding any file already written)
+    // Deterministic `Read:` / `Delete:` directives + Gate 3 side read/delete actions (excluding any file already written)
+    const seenReads = new Set<string>()
+    const seenDeletes = new Set<string>()
+    for (const rp of explicitReads) {
+      if (!writtenPaths.has(rp) && !seenReads.has(rp)) {
+        seenReads.add(rp)
+        toolCalls.push({ id: makeId(), name: 'read_file', arguments: { AbsolutePath: rp } })
+      }
+    }
+    if (allowMutation) {
+      for (const dp of explicitDeletes) {
+        if (!writtenPaths.has(dp) && !seenDeletes.has(dp)) {
+          seenDeletes.add(dp)
+          toolCalls.push({ id: makeId(), name: 'delete_file', arguments: { TargetFile: dp } })
+        }
+      }
+    }
     if (sideRes?.ok && sideRes.data) {
-      const seenReads = new Set<string>()
       for (const rp of sideRes.data.read_paths ?? []) {
         const p = isValidDecodedFilePath(rp)
         if (p && !writtenPaths.has(p) && !seenReads.has(p)) {
@@ -1624,7 +1932,6 @@ export async function decodeWithGatedNarrowDecoders(
         }
       }
       if (allowMutation) {
-        const seenDeletes = new Set<string>()
         for (const dp of sideRes.data.delete_paths ?? []) {
           const p = isValidDecodedFilePath(dp)
           if (p && !writtenPaths.has(p) && !seenDeletes.has(p)) {
@@ -1689,7 +1996,13 @@ export async function decodeWithGatedNarrowDecoders(
   }
 
   // Branch 2: No fenced blocks
-  if (inlineRuns.length > 0) {
+  if (explicitReads.length > 0 || explicitDeletes.length > 0 || inlineRuns.length > 0) {
+    for (const rp of explicitReads) {
+      toolCalls.push({ id: makeId(), name: 'read_file', arguments: { AbsolutePath: rp } })
+    }
+    for (const dp of explicitDeletes) {
+      toolCalls.push({ id: makeId(), name: 'delete_file', arguments: { TargetFile: dp } })
+    }
     for (const cmd of inlineRuns) {
       toolCalls.push({ id: makeId(), name: 'run_command', arguments: { CommandLine: cmd } })
     }
@@ -1813,19 +2126,48 @@ export const decodeWithLocalLlm: LocalDecoderFn = async (rawResponse, options = 
 
   const customTools = options.customTools ?? DEFAULT_CUSTOM_TOOLS_CONFIG
 
+  // Deterministic fast-path: if `## Actions` is present with "None", finish immediately (0ms).
+  const { scopedSkeleton, hasActionsSection, allowedBlockIds } = sliceActionsSection(extraction.skeleton)
+  if (
+    hasActionsSection &&
+    allowedBlockIds.size === 0 &&
+    !hasExplicitFileDirective(scopedSkeleton) &&
+    !hasExplicitReadOrDeleteDirective(scopedSkeleton) &&
+    !hasInlineRunDirective(scopedSkeleton) &&
+    /^(?:[-*]\s*)?(?:none|tidak ada|n\/a)\.?$/i.test(scopedSkeleton.trim())
+  ) {
+    return {
+      ok: true,
+      parsed: {
+        cleanContent: stripThinkingNoise(rawResponse),
+        toolCalls: [],
+        finished: true,
+      },
+      durationMs: 0,
+    }
+  }
+
   // Deterministic fast-path: if the reply already uses explicit `File: <path>` (including bold/heading variants),
-  // inline `Run: <cmd>` directives (with no mixed prose read/delete), or fence metadata file paths, extract cleanly in 0ms.
+  // `Read: <path>`, `Delete: <path>`, inline `Run: <cmd>` directives (with no mixed prose read/delete),
+  // or fence metadata file paths, extract cleanly in 0ms.
+  const effectiveSkeleton = hasActionsSection ? scopedSkeleton : extraction.skeleton
+  const effectiveBlocks = [...extraction.blocks.values()].filter(
+    (b) => !hasActionsSection || allowedBlockIds.has(b.id),
+  )
   const hasExplicitDirectives =
-    hasExplicitFileDirective(extraction.skeleton) ||
-    hasInlineRunDirective(extraction.skeleton) ||
-    extraction.skeleton.split(/\r?\n/).some((line) => isExplicitRunDirective(line)) ||
-    [...extraction.blocks.values()].some((b) => Boolean(b.filePath))
-  const hasUnmarkedCodeBlocks = [...extraction.blocks.values()].some(
+    hasExplicitFileDirective(effectiveSkeleton) ||
+    hasExplicitReadOrDeleteDirective(effectiveSkeleton) ||
+    hasInlineRunDirective(effectiveSkeleton) ||
+    effectiveSkeleton.split(/\r?\n/).some((line) => isExplicitRunDirective(line)) ||
+    effectiveBlocks.some((b) => Boolean(b.filePath))
+  const hasUnmarkedCodeBlocks = effectiveBlocks.some(
     (b) => (b.type === 'code' || b.type === 'patch') && !b.filePath,
   )
   const canUsePureDeterministicFastPath =
     hasExplicitDirectives &&
-    (!hasSideReadOrDeleteSignal(extraction.skeleton) || (!hasUnmarkedCodeBlocks && extraction.blockOrder.length === 0))
+    (hasActionsSection ||
+      !hasSideReadOrDeleteSignal(effectiveSkeleton) ||
+      (!hasUnmarkedCodeBlocks && effectiveBlocks.length === 0))
 
   if (canUsePureDeterministicFastPath) {
     const deterministicCalls = extractDeterministicFileAndBashCalls(extraction, customTools)

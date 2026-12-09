@@ -1,8 +1,8 @@
 ---
 type: process
 status: verified
-verified_date: 2026-12-08
-verified_commit: 35ae1c8
+verified_date: 2026-12-10
+verified_commit: 8b620d9
 consumes:
   - ../objects/runtime/orchestrator.md
   - ../objects/runtime/workspace-state-permissions.md
@@ -20,17 +20,17 @@ Validates, authorizes, and executes a decoded batch of local workspace tool call
 
 Takes `parsed.toolCalls[]`, `session.workspacePath`, `session.customTools`, and `isPlanMode`. Checks batch safety, runs per-call path/schema validation, repetition and reread guards, `PermissionGateway.evaluate`, and tool dispatch, then verifies mutated files on disk. Produces `ToolResult[]`, updated timeline/modified-file records, and updated file-read SHA state.
 
-## Why this shapeBoedinugroho
+## Why this shape
 
 Running every call through one sequential, fail-fast pipeline prevents out-of-workspace writes, infinite error loops, redundant full-file rereads, and cascading damage after a failed write or command.
 
 ## Steps
 
-1. Reject unsafe batches containing `UNBATCHABLE_TOOLS` (`read_file_full`, `copy_file_to_chat`, `read_full_file`) (`src/main/services/agent/orchestrator.ts:1212-1248`).
-2. For each call, run `validateCall(call, workspace)` (`src/main/services/agent/orchestrator.ts:1275`, `src/main/services/agent/workspace-state.ts:67`), repetition guard (exempting read-before-edit errors, `:1305`), and `checkReread` (`:1335`).
-3. Evaluate `PermissionGateway.evaluate` and dispatch inside `processToolCall` (`src/main/services/agent/orchestrator.ts:1586-1620`), updating `fileInfo` SHA and `forget` on writes (`:1352-1360`).
-4. Fail-fast: if a mutating tool or `run_command` errors inside a batch, cancel remaining calls in the batch (`src/main/services/agent/orchestrator.ts:1372-1383`).
-5. Run `checkFileIntegrity` on all successfully written/patched files (`src/main/services/agent/orchestrator.ts:1415-1455`).
+1. Reject unsafe batches containing `UNBATCHABLE_TOOLS` (`read_file_full`, `copy_file_to_chat`, `read_full_file`) (`src/main/services/agent/orchestrator.ts:1307-1340`).
+2. For each call, run `validateCall(call, workspace)` (`src/main/services/agent/orchestrator.ts:1385`, `src/main/services/agent/workspace-state.ts:67`), repetition guard (exempting read-before-edit errors), and `checkReread` (`:1438`).
+3. Evaluate `PermissionGateway.evaluate` and dispatch inside `processToolCall` (`src/main/services/agent/orchestrator.ts:1672`), updating `fileInfo` SHA and `forget` on writes.
+4. Fail-fast: if a mutating tool or `run_command` errors inside a batch, cancel remaining calls in the batch.
+5. Run `checkFileIntegrity` on all successfully written/patched files (`src/main/services/agent/orchestrator.ts:1533`).
 
 ## If you change this
 

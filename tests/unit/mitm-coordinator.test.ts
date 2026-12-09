@@ -415,7 +415,8 @@ describe('Orchestrator MITM end-to-end integration', () => {
       expect(promptsSent[0]).toContain('{"version": 1}')
       expect(promptsSent[1]).toContain('Invalid JSON')
       expect(fs.readFileSync(cfgPath, 'utf8')).toBe('{"version": 2}')
-      expect(timeline.some((t) => t.toolCall?.name === 'finish')).toBe(true)
+      expect(timeline.some((t) => t.isFinish)).toBe(true)
+      expect(timeline.some((t) => t.toolCall?.name === 'finish')).toBe(false)
     } finally {
       vi.restoreAllMocks()
       fs.rmSync(tmpDir, { recursive: true, force: true })

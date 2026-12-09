@@ -1,23 +1,54 @@
-import React, { useEffect, useRef } from 'react'
-import { User, Bot, Sparkles, CheckCircle2, CircleAlert, CircleDashed } from 'lucide-react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { User, Bot, Sparkles, CheckCircle2, CircleAlert, CircleDashed, Loader2 } from 'lucide-react'
 import { useSessionStore } from '../../stores/session-store'
 import { ThinkingCard } from './ThinkingCard'
 import { ToolCard } from './ToolCard'
 import { MarkdownContent } from './MarkdownContent'
 
 export const Timeline: React.FC = () => {
-  const { timeline, activeSession } = useSessionStore()
+  const { timeline, activeSession, agentActivityBySession } = useSessionStore()
   const scrollRef = useRef<HTMLDivElement>(null)
+  const isRunning = activeSession?.status === 'running'
+  const currentActivity = activeSession ? agentActivityBySession[activeSession.id] : undefined
+  const [elapsedSec, setElapsedSec] = useState(0)
+
+  // Deduplicate legacy persisted sessions where a `finish` tool card was emitted
+  // right before an identical `isFinish: true` assistant card.
+  const visibleTimeline = useMemo(() => {
+    return timeline.filter((item, idx) => {
+      if (item.role === 'tool' && item.toolCall?.name === 'finish') {
+        const next = timeline[idx + 1]
+        if (next && next.role === 'assistant' && next.isFinish) {
+          const toolText = (item.toolCall.result?.output || item.toolCall.args?.summary || '').trim()
+          const nextText = (next.content || '').trim()
+          if (!toolText || toolText === nextText) return false
+        }
+      }
+      return true
+    })
+  }, [timeline])
+
+  useEffect(() => {
+    if (!isRunning) {
+      setElapsedSec(0)
+      return
+    }
+    const baseTs = currentActivity?.updatedAt ?? Date.now()
+    const update = () => setElapsedSec(Math.max(0, Math.floor((Date.now() - baseTs) / 1000)))
+    update()
+    const timer = window.setInterval(update, 1000)
+    return () => window.clearInterval(timer)
+  }, [isRunning, currentActivity?.updatedAt])
 
   useEffect(() => {
     if (scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight
     }
-  }, [timeline])
+  }, [visibleTimeline, isRunning, currentActivity?.phase, currentActivity?.detail])
 
   return (
     <div ref={scrollRef} className="flex-1 overflow-y-auto p-4 space-y-4">
-      {timeline.length === 0 ? (
+      {visibleTimeline.length === 0 && !isRunning ? (
         <div className="flex flex-col items-center justify-center h-full text-center max-w-md mx-auto text-slate-400">
           <div className="w-12 h-12 rounded-xl bg-sky-950/60 border border-sky-800/50 flex items-center justify-center text-sky-400 mb-3 shadow-lg">
             <Sparkles size={24} />
@@ -37,7 +68,7 @@ export const Timeline: React.FC = () => {
           </div>
         </div>
       ) : (
-        timeline.map((item) => {
+        visibleTimeline.map((item) => {
           if (item.role === 'user') {
             return (
               <div key={item.id} className="flex gap-3 items-start justify-end">
@@ -113,6 +144,27 @@ export const Timeline: React.FC = () => {
             </div>
           )
         })
+      )}
+
+      {isRunning && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-center gap-2.5 px-3 py-2 rounded-lg bg-[#1a1d24] border border-sky-500/30 text-xs text-slate-200 max-w-3xl"
+        >
+          <Loader2 size={14} className="text-sky-400 animate-spin shrink-0" />
+          <span className="font-medium text-sky-200">
+            {currentActivity?.label || 'Working...'}
+          </span>
+          {currentActivity?.detail && (
+            <span className="px-1.5 py-0.5 rounded bg-sky-950/60 border border-sky-800/50 text-[10px] font-mono text-sky-300 truncate max-w-[220px]">
+              {currentActivity.detail}
+            </span>
+          )}
+          <span className="ml-auto text-[10px] font-mono text-slate-400 tabular-nums shrink-0">
+            {elapsedSec}s
+          </span>
+        </div>
       )}
     </div>
   )

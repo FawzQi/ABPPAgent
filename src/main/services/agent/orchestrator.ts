@@ -1,6 +1,15 @@
 import path from 'node:path'
 import fs from 'node:fs'
-import type { InterventionType, Session, TimelineItem, ToolCall, ToolResult, WebChatSendResult } from '@shared/types'
+import type {
+  AgentActivityPhase,
+  AgentActivityStatus,
+  InterventionType,
+  Session,
+  TimelineItem,
+  ToolCall,
+  ToolResult,
+  WebChatSendResult,
+} from '@shared/types'
 import { SessionRepository } from '../db/repository'
 import {
   sendToWebChat,
@@ -25,6 +34,8 @@ import {
   type MitmTriageFn,
   type FileIntegrityResult,
 } from './mitm-coordinator'
+import { selectRelevantFilesWithDecision } from './file-selector'
+import { getFileSuggestionSettings } from './ai-settings'
 import { PermissionGateway } from './permissions'
 import {
   buildSystemPrompt,
@@ -100,6 +111,7 @@ export interface OrchestratorCallbacks {
   onTimelineUpdate: (item: TimelineItem) => void
   onSessionUpdate: (session: Session) => void
   onTerminalChunk: (data: { toolCallId: string; chunk: string }) => void
+  onAgentStatusChange?: (activity: AgentActivityStatus) => void
 }
 
 export {
@@ -242,6 +254,22 @@ export class AgentOrchestrator {
 
   static setCallbacks(callbacks: OrchestratorCallbacks): void {
     this.callbacks = callbacks
+  }
+
+  private static emitActivity(
+    session: Session,
+    phase: AgentActivityPhase,
+    label: string,
+    detail?: string,
+  ): void {
+    this.callbacks?.onAgentStatusChange?.({
+      sessionId: session.id,
+      status: session.status,
+      phase,
+      label,
+      detail,
+      updatedAt: Date.now(),
+    })
   }
 
   /**
@@ -436,6 +464,7 @@ export class AgentOrchestrator {
           state.status = 'done'
         }
       })
+      this.emitActivity(session, 'idle', '')
       releaseLock()
       this.drainQueue(sessionId)
     }
@@ -496,11 +525,49 @@ export class AgentOrchestrator {
 
     // Stage 1 & 2 (MITM Triage & Context Assembly): before sending to Web Chat,
     // check whether this is a lightweight local task or needs curated context.
+    const aiSettings = await getFileSuggestionSettings().catch(() => null)
+    const fileSelectorEnabled = aiSettings?.enabled ?? true
+    const alwaysAskWebChat = !mitmTriage && (aiSettings?.alwaysAskWebChat ?? false)
+
     const activeTriage: MitmTriageFn | undefined =
-      mitmTriage ?? (modelTurn || process.env.VITEST ? undefined : triageUserTask)
+      mitmTriage ?? (modelTurn || process.env.VITEST || alwaysAskWebChat ? undefined : triageUserTask)
+
+    if (alwaysAskWebChat && !pendingInitialResponse && currentPrompt && !signal.aborted) {
+      if (fileSelectorEnabled && !modelTurn && !process.env.VITEST) {
+        const userTaskText = loadRunState(session.id).task || currentPrompt
+        const workspaceTree = buildWorkspaceTree(session.workspacePath)
+        this.emitActivity(session, 'selecting_files', 'Selecting relevant files...')
+        const decSelection = await selectRelevantFilesWithDecision({
+          userTask: userTaskText,
+          workspaceRoot: session.workspacePath,
+          maxFiles: 5,
+          signal,
+        }).catch(() => ({ ok: false, files: [] as string[], durationMs: 0 }))
+        if (signal.aborted) return
+        if (decSelection.ok && decSelection.files.length > 0) {
+          for (const relPath of decSelection.files) {
+            const abs = path.isAbsolute(relPath) ? relPath : path.resolve(session.workspacePath, relPath)
+            try {
+              if (fs.existsSync(abs) && fs.statSync(abs).isFile() && fs.statSync(abs).size <= 6_000) {
+                recordRead(session.id, abs)
+              }
+            } catch {}
+          }
+          this.emitActivity(session, 'building_prompt', 'Building prompt...')
+          currentPrompt = assembleEscalationPrompt({
+            userTask: userTaskText,
+            workspaceRoot: session.workspacePath,
+            workspaceTree,
+            filePaths: decSelection.files,
+          })
+        }
+      }
+    }
+
     if (activeTriage && !pendingInitialResponse && currentPrompt && !signal.aborted) {
       const userTaskText = loadRunState(session.id).task || currentPrompt
       const workspaceTree = buildWorkspaceTree(session.workspacePath)
+      this.emitActivity(session, 'triaging', 'Triaging task...')
       const triage = await activeTriage({
         userTask: userTaskText,
         workspaceRoot: session.workspacePath,
@@ -606,27 +673,54 @@ export class AgentOrchestrator {
           integrityIssues,
           failedResults: directResults.filter((r) => r.isError),
         })}`
-      } else if (triage.neededFiles.length > 0 || triage.dependencyChecks.length > 0) {
-        const depOutputs =
-          triage.dependencyChecks.length > 0
-            ? runReadOnlyDependencyChecks(triage.dependencyChecks, session.workspacePath)
-            : []
-        // Register full (non-truncated) Relevant Files as read so replace_file_content works without an extra turn
-        for (const relPath of triage.neededFiles) {
-          const abs = path.isAbsolute(relPath) ? relPath : path.resolve(session.workspacePath, relPath)
-          try {
-            if (fs.existsSync(abs) && fs.statSync(abs).isFile() && fs.statSync(abs).size <= 6_000) {
-              recordRead(session.id, abs)
+      } else {
+        // Stage 2: Enrich escalation context with BM25 + gemini-decision-1 file selection
+        // merged with triage.neededFiles (falls back seamlessly to triage.neededFiles if unavailable).
+        let mergedFiles = [...triage.neededFiles]
+        if (fileSelectorEnabled && !modelTurn && !process.env.VITEST && !signal.aborted) {
+          this.emitActivity(session, 'selecting_files', 'Selecting relevant files...')
+          const decSelection = await selectRelevantFilesWithDecision({
+            userTask: userTaskText,
+            workspaceRoot: session.workspacePath,
+            maxFiles: 5,
+            signal,
+          }).catch(() => ({ ok: false, files: [] as string[], durationMs: 0 }))
+          if (decSelection.ok && decSelection.files.length > 0) {
+            const seen = new Set<string>()
+            const combined: string[] = []
+            for (const p of [...decSelection.files, ...triage.neededFiles]) {
+              if (!seen.has(p)) {
+                seen.add(p)
+                combined.push(p)
+              }
+              if (combined.length >= 5) break
             }
-          } catch {}
+            mergedFiles = combined
+          }
         }
-        currentPrompt = assembleEscalationPrompt({
-          userTask: userTaskText,
-          workspaceRoot: session.workspacePath,
-          workspaceTree,
-          filePaths: triage.neededFiles,
-          dependencyOutputs: depOutputs,
-        })
+        if (mergedFiles.length > 0 || triage.dependencyChecks.length > 0) {
+          const depOutputs =
+            triage.dependencyChecks.length > 0
+              ? runReadOnlyDependencyChecks(triage.dependencyChecks, session.workspacePath)
+              : []
+          // Register full (non-truncated) Relevant Files as read so replace_file_content works without an extra turn
+          for (const relPath of mergedFiles) {
+            const abs = path.isAbsolute(relPath) ? relPath : path.resolve(session.workspacePath, relPath)
+            try {
+              if (fs.existsSync(abs) && fs.statSync(abs).isFile() && fs.statSync(abs).size <= 6_000) {
+                recordRead(session.id, abs)
+              }
+            } catch {}
+          }
+          this.emitActivity(session, 'building_prompt', 'Building prompt...')
+          currentPrompt = assembleEscalationPrompt({
+            userTask: userTaskText,
+            workspaceRoot: session.workspacePath,
+            workspaceTree,
+            filePaths: mergedFiles,
+            dependencyOutputs: depOutputs,
+          })
+        }
       }
     }
 
@@ -687,10 +781,17 @@ export class AgentOrchestrator {
         sendResult = pendingInitialResponse
         pendingInitialResponse = undefined
       } else {
+        this.emitActivity(session, 'building_prompt', 'Building prompt...')
         const turnContext = turns > 1 && !useFreeFormFlow
           ? `${buildRunStateBlock(loadRunState(session.id))}\n\n${currentPrompt}`
           : (currentPrompt ?? '')
         promptToDeliver = appendToolJsonFormatRule(turnContext, prompts.perTurnSuffix.current)
+        this.emitActivity(
+          session,
+          'waiting_webchat',
+          'Waiting for Web Chat response...',
+          session.targetId.toUpperCase(),
+        )
         sendResult = await (modelTurn ?? ((turnPrompt, turnSignal) =>
           sendToWebChat(
             session.targetId,
@@ -832,6 +933,7 @@ export class AgentOrchestrator {
 
       // 2. Decode response into canonical tool calls via local LLM (lfm3),
       // falling back to deterministic parser when Ollama is unavailable or in mocked unit tests.
+      this.emitActivity(session, 'decoding_response', 'Decoding actions...')
       const activeDecoder: LocalDecoderFn | undefined =
         localDecoder ?? (modelTurn || process.env.VITEST ? undefined : decodeWithLocalLlm)
       let parsed: ParsedAssistantResponse
@@ -1241,6 +1343,9 @@ export class AgentOrchestrator {
       }
       recoveryAttempts = 0
 
+      let batchHadFailure = false
+      let firstFailedToolName = ''
+
       for (let i = 0; i < parsed.toolCalls.length; i++) {
         if (signal.aborted) break
         if (i > 0) {
@@ -1249,6 +1354,18 @@ export class AgentOrchestrator {
           if (signal.aborted) break
         }
         const call = parsed.toolCalls[i]
+
+        // Selective Fail-Fast: after a preceding mutation/command failure, only skip bash run_command
+        // calls; allow remaining file writes, patches, deletes, and reads to continue executing.
+        if (batchHadFailure && call.name === 'run_command') {
+          toolResults.push({
+            toolCallId: call.id,
+            name: call.name,
+            output: `Skipped: Canceled because preceding action '${firstFailedToolName}' failed.`,
+            isError: true,
+          })
+          continue
+        }
 
         // Context protection: Do not allow read_file_full or copy_file_to_chat to be batched with other tools
         if (call.name === 'read_file_full' || call.name === 'copy_file_to_chat') {
@@ -1275,16 +1392,9 @@ export class AgentOrchestrator {
             isError: true,
             errorCode: invalid.match(/^Error: ([a-z_]+):/)?.[1],
           })
-          if (parsed.toolCalls.length > 1 && (isWrite || call.name === 'run_command')) {
-            for (let j = i + 1; j < parsed.toolCalls.length; j++) {
-              toolResults.push({
-                toolCallId: parsed.toolCalls[j].id,
-                name: parsed.toolCalls[j].name,
-                output: `Skipped: Canceled because preceding action '${call.name}' failed validation.`,
-                isError: true,
-              })
-            }
-            break
+          if (isWrite || call.name === 'run_command') {
+            batchHadFailure = true
+            if (!firstFailedToolName) firstFailedToolName = call.name
           }
           continue
         }
@@ -1340,6 +1450,7 @@ export class AgentOrchestrator {
           }
         }
 
+        this.emitActivity(session, 'executing_tools', 'Executing tool...', call.name)
         const result = await this.processToolCall(session, call, signal, isPlanMode)
         // Failed search-block edit: the model legitimately needs to look at the file again
         if (call.name === 'replace_file_content' && result.isError && target) forget(session.id, target)
@@ -1361,18 +1472,12 @@ export class AgentOrchestrator {
         })
         if (recentCalls.length > 20) recentCalls.shift()
 
-        // Fail-Fast: If a mutation or terminal command failed in a batched turn, abort remaining calls
+        // Selective Fail-Fast: mark batch failure so subsequent run_command calls are skipped,
+        // while remaining file writes/patches/reads in the same turn continue to execute.
         const isMutation = isWrite || call.name === 'run_command'
-        if (result.isError && isMutation && i < parsed.toolCalls.length - 1) {
-          for (let j = i + 1; j < parsed.toolCalls.length; j++) {
-            toolResults.push({
-              toolCallId: parsed.toolCalls[j].id,
-              name: parsed.toolCalls[j].name,
-              output: `Skipped: Canceled because preceding action '${call.name}' failed.`,
-              isError: true,
-            })
-          }
-          break
+        if (result.isError && isMutation) {
+          batchHadFailure = true
+          if (!firstFailedToolName) firstFailedToolName = call.name
         }
 
         // Pacing: Brief stability pause after tool execution
@@ -1384,6 +1489,7 @@ export class AgentOrchestrator {
 
       // Opt-in post-write validation: append typecheck result to the last tool result
       if (wroteFile && session.customTools?.enablePostWriteCheck && toolResults.length) {
+        this.emitActivity(session, 'verifying_result', 'Verifying result...', 'typecheck')
         const report = await typecheck(session.workspacePath, getExtendedEnv())
         if (report) toolResults[toolResults.length - 1].output += `\n${report}`
       }
@@ -1421,6 +1527,7 @@ export class AgentOrchestrator {
           }
         }
         if (mutatedPaths.size > 0) {
+          this.emitActivity(session, 'verifying_result', 'Verifying result...', 'file integrity')
           const integrityIssues: FileIntegrityResult[] = []
           for (const filePath of mutatedPaths) {
             const check = checkFileIntegrity(filePath)
@@ -1455,6 +1562,7 @@ export class AgentOrchestrator {
 
         let decisionResult: { decision: 'finish' | 'follow_up'; summary?: string; followUpPrompt?: string }
         if (activeFollowUpDecider) {
+          this.emitActivity(session, 'deciding_next', 'Deciding next step...')
           const decided = await activeFollowUpDecider({
             userTask: loadRunState(session.id).task || prompt.slice(0, 400),
             webChatResponse: sendResult.text,
@@ -1491,6 +1599,7 @@ export class AgentOrchestrator {
         }
 
         if (decisionResult.decision === 'finish') {
+          this.emitActivity(session, 'verifying_result', 'Verifying result...')
           const verification = inspectVerification(SessionRepository.getTimeline(session.id))
           const changedFiles = SessionRepository.getModifiedFiles(session.id)
           if (changedFiles.length) {
@@ -1500,28 +1609,6 @@ export class AgentOrchestrator {
             )
           }
           const summaryText = decisionResult.summary || parsed.cleanContent || 'Changes applied and verified.'
-          const finishToolCallId = `finish_${Date.now()}`
-          const finishToolItem: TimelineItem = {
-            id: `msg_${Date.now()}_finish_tool`,
-            sessionId: session.id,
-            role: 'tool',
-            toolCall: {
-              id: finishToolCallId,
-              name: 'finish',
-              args: { summary: summaryText },
-              status: 'auto_approved',
-              result: {
-                toolCallId: finishToolCallId,
-                name: 'finish',
-                output: summaryText,
-                isError: false,
-                exitCode: 0,
-              },
-            },
-            timestamp: Date.now(),
-          }
-          SessionRepository.saveTimelineItem(finishToolItem)
-          this.callbacks?.onTimelineUpdate(finishToolItem)
 
           appendRunLog({
             ts: new Date().toISOString(),
@@ -1546,10 +1633,16 @@ export class AgentOrchestrator {
           this.callbacks?.onTimelineUpdate(finishItem)
           SessionRepository.saveSession(session)
           this.callbacks?.onSessionUpdate(session)
+          this.emitActivity(session, 'idle', '')
           break
         }
 
-        currentPrompt = redactSecrets(truncateToolResult(stripAnsi(decisionResult.followUpPrompt || formatNaturalToolResults(toolResults))))
+        currentPrompt = redactSecrets(
+          truncateHeadTail(
+            stripAnsi(decisionResult.followUpPrompt || formatNaturalToolResults(toolResults)),
+            MAX_TURN_RESULTS_CHARS,
+          ),
+        )
         continue
       }
 

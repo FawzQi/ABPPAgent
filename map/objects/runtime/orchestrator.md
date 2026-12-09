@@ -3,8 +3,8 @@ type: object
 cluster: runtime
 universe: live
 status: verified
-verified_date: 2026-12-08
-verified_commit: 35ae1c8
+verified_date: 2026-12-10
+verified_commit: 8b620d9
 entity: src/main/services/agent/orchestrator.ts
 ---
 
@@ -18,17 +18,17 @@ Centralizes concurrency (`KeyedLock` + FIFO `pendingMessages`), pacing cooldowns
 
 ## Shape
 
-- Entry: `handleUserMessage` (`src/main/services/agent/orchestrator.ts:251`) acquires session lock, expands `/plan` or skills, builds project tree + codebase context, resumes durable `RunState`, and calls `runLoop`.
-- Main loop: `runLoop` (`src/main/services/agent/orchestrator.ts:478`) runs Stage 1 triage (`:506`), Web Chat turn loop (`:640`), response decoding (`:842`), batch/call guards (`:1212`–`:1348`), `checkFileIntegrity` (`:1415`), and `decideFollowUpWithLocalLlm` (`:1459`).
-- Tool dispatch: `processToolCall` (`src/main/services/agent/orchestrator.ts:1586`) evaluates `PermissionGateway`, computes diffs, executes tools, and records timeline results.
+- Entry: `handleUserMessage` (`src/main/services/agent/orchestrator.ts:278`) acquires session lock, expands `/plan` or skills, builds project tree, resumes durable `RunState`, and calls `runLoop`.
+- Main loop: `runLoop` (`src/main/services/agent/orchestrator.ts:500`) runs Stage 1 triage / `selectRelevantFilesWithDecision` (`:540`, `:682`), Web Chat turn loop (`:727`), response decoding, batch/call guards (`:1307`–`:1454`), `checkFileIntegrity` (`:1533`), and `decideFollowUpWithLocalLlm`.
+- Tool dispatch: `processToolCall` (`src/main/services/agent/orchestrator.ts:1672`) evaluates `PermissionGateway`, computes diffs, executes tools, and records timeline results.
 
-Citations: `src/main/services/agent/orchestrator.ts:234`, `src/main/services/agent/orchestrator.ts:251`, `src/main/services/agent/orchestrator.ts:478`, `src/main/services/agent/orchestrator.ts:1586`
+Citations: `src/main/services/agent/orchestrator.ts:245`, `src/main/services/agent/orchestrator.ts:278`, `src/main/services/agent/orchestrator.ts:500`, `src/main/services/agent/orchestrator.ts:1672`
 
 ## Connected to
 
 - **owns:** active session abort controllers, per-session lock, pending approval/input resolvers, message queue.
 - **owned-by:** IPC layer (`src/main/ipc.ts`).
-- **joins:** [mitm-coordinator.md](../mitm/mitm-coordinator.md), [local-decoder.md](../mitm/local-decoder.md), [web-chat-service.md](../webchat/web-chat-service.md), [run-state.md](run-state.md), [budget.md](budget.md), [workspace-state-permissions.md](workspace-state-permissions.md), [session-repository.md](../ipc-ui/session-repository.md).
+- **joins:** [mitm-coordinator.md](../mitm/mitm-coordinator.md), [file-selector.md](../mitm/file-selector.md), [local-decoder.md](../mitm/local-decoder.md), [web-chat-service.md](../webchat/web-chat-service.md), [run-state.md](run-state.md), [budget.md](budget.md), [workspace-state-permissions.md](workspace-state-permissions.md), [session-repository.md](../ipc-ui/session-repository.md).
 - **looks-like-but-is-not:** `ToolCallParser` (`parser.ts`, legacy/fallback deterministic JSON parser — not the loop driver).
 
 ## If you change this

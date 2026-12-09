@@ -51,6 +51,7 @@ export function registerIpcHandlers(): void {
     onTimelineUpdate: (item) => broadcast(IPC_CHANNELS.EVENT_TIMELINE_UPDATE, item),
     onSessionUpdate: (session) => broadcast(IPC_CHANNELS.EVENT_SESSION_UPDATE, session),
     onTerminalChunk: (data) => broadcast(IPC_CHANNELS.EVENT_TERMINAL_CHUNK, data),
+    onAgentStatusChange: (activity) => broadcast(IPC_CHANNELS.EVENT_AGENT_STATUS_CHANGE, activity),
   })
 
   // Setup notification service broadcast

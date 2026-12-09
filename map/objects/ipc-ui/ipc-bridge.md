@@ -3,8 +3,8 @@ type: object
 cluster: ipc-ui
 universe: live
 status: verified
-verified_date: 2026-12-08
-verified_commit: 35ae1c8
+verified_date: 2026-12-10
+verified_commit: 8b620d9
 entity: src/shared/ipc-channels.ts
 ---
 
@@ -18,14 +18,14 @@ Renderer never imports Electron directly; keeping channel constants, DTO types, 
 
 ## Shape
 
-Five files that must change together:
+Four files that must change together (`src/preload/index.d.ts` re-exports `AgentApi` automatically):
 1. `src/shared/ipc-channels.ts:1` (`IPC_CHANNELS`)
 2. `src/shared/types.ts` (`AgentApi` + shared domain types)
 3. `src/preload/index.ts` (`contextBridge.exposeInMainWorld('agentApi', ...)`)
-4. `src/main/ipc.ts:40` (`registerIpcHandlers`)
-5. `src/preload/index.d.ts` (`Window.agentApi`)
+4. `src/main/ipc.ts:39` (`registerIpcHandlers`)
+5. `src/preload/index.d.ts` (`Window.agentApi` global binding)
 
-Citations: `src/shared/ipc-channels.ts:1`, `src/main/ipc.ts:40`
+Citations: `src/shared/ipc-channels.ts:1`, `src/main/ipc.ts:39`
 
 ## Connected to
 

@@ -3,8 +3,8 @@ type: object
 cluster: webchat
 universe: live
 status: verified
-verified_date: 2026-12-08
-verified_commit: 35ae1c8
+verified_date: 2026-12-10
+verified_commit: 8b620d9
 entity: src/main/services/web-chat/web-chat-service.ts
 ---
 
@@ -18,11 +18,11 @@ Separating provider-specific DOM selectors (`profiles/*.ts`) from shared window/
 
 ## Shape
 
-- Registry: `WEB_CHAT_TARGETS` (`src/main/services/web-chat/web-chat-service.ts:58`) and `WEB_CHAT_PROFILES` (`src/main/services/web-chat/profiles/index.ts:17`) covering `deepseek`, `qwen`, `glm`, `chatgpt`, `gemini`.
+- Registry: `WEB_CHAT_TARGETS` (`src/main/services/web-chat/web-chat-service.ts:54`) and `WEB_CHAT_PROFILES` (`src/main/services/web-chat/profiles/index.ts:17`) covering `deepseek`, `qwen`, `glm`, `chatgpt`, `gemini`.
 - Lookup: `getWebChatProfile` (`src/main/services/web-chat/profiles/index.ts:25`).
 - Session partition: hidden windows use `persist:AnythingButProPlan-webchat` (managed by `window-manager.ts`).
 
-Citations: `src/main/services/web-chat/web-chat-service.ts:58`, `src/main/services/web-chat/profiles/index.ts:17`, `src/main/services/web-chat/profiles/index.ts:25`
+Citations: `src/main/services/web-chat/web-chat-service.ts:54`, `src/main/services/web-chat/profiles/index.ts:17`, `src/main/services/web-chat/profiles/index.ts:25`
 
 ## Connected to
 

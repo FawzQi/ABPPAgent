@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { Session, TimelineItem, WebChatTargetId, AgentDelaysConfig } from '@shared/types'
+import type { AgentActivityStatus, Session, TimelineItem, WebChatTargetId, AgentDelaysConfig } from '@shared/types'
 import { playCue } from '../lib/sound'
 
 interface SessionStore {
@@ -8,6 +8,7 @@ interface SessionStore {
   timeline: TimelineItem[]
   workspacePath: string
   isLoading: boolean
+  agentActivityBySession: Record<string, AgentActivityStatus>
 
   setSessions: (sessions: Session[]) => void
   setActiveSession: (session: Session | null) => void
@@ -35,6 +36,7 @@ interface SessionStore {
   handleTimelineUpdate: (item: TimelineItem) => void
   handleSessionUpdate: (session: Session) => void
   handleTerminalChunk: (toolCallId: string, chunk: string) => void
+  handleAgentStatusChange: (activity: AgentActivityStatus) => void
 }
 
 let unsubscribers: Array<() => void> = []
@@ -45,6 +47,7 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
   timeline: [],
   workspacePath: '/data/arts/ABPPAgent',
   isLoading: false,
+  agentActivityBySession: {},
 
   setSessions: (sessions) => set({ sessions }),
   setActiveSession: (activeSession) => set({ activeSession }),
@@ -74,6 +77,7 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
       window.agentApi.onTimelineUpdate((item) => get().handleTimelineUpdate(item)),
       window.agentApi.onSessionUpdate((session) => get().handleSessionUpdate(session)),
       window.agentApi.onTerminalChunk(({ toolCallId, chunk }) => get().handleTerminalChunk(toolCallId, chunk)),
+      window.agentApi.onAgentStatusChange((activity) => get().handleAgentStatusChange(activity)),
     )
   },
 
@@ -217,10 +221,29 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
   },
 
   handleSessionUpdate: (session: Session) => {
-    set((state) => ({
-      sessions: state.sessions.map((s) => (s.id === session.id ? session : s)),
-      activeSession: state.activeSession?.id === session.id ? session : state.activeSession,
-    }))
+    set((state) => {
+      const nextActivity = { ...state.agentActivityBySession }
+      if (session.status !== 'running') {
+        delete nextActivity[session.id]
+      }
+      return {
+        sessions: state.sessions.map((s) => (s.id === session.id ? session : s)),
+        activeSession: state.activeSession?.id === session.id ? session : state.activeSession,
+        agentActivityBySession: nextActivity,
+      }
+    })
+  },
+
+  handleAgentStatusChange: (activity: AgentActivityStatus) => {
+    set((state) => {
+      const nextActivity = { ...state.agentActivityBySession }
+      if (activity.phase === 'idle' || activity.status !== 'running') {
+        delete nextActivity[activity.sessionId]
+      } else {
+        nextActivity[activity.sessionId] = activity
+      }
+      return { agentActivityBySession: nextActivity }
+    })
   },
 
   handleTerminalChunk: (toolCallId: string, chunk: string) => {

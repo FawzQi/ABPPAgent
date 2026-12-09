@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react'
-import { Send, Square, Sparkles, FolderOpen, BookOpen, RotateCcw, ScrollText, Undo2 } from 'lucide-react'
+import { Send, Square, Sparkles, FolderOpen, BookOpen, RotateCcw, ScrollText, Undo2, MessageSquare } from 'lucide-react'
 import { useSessionStore } from '../../stores/session-store'
 import { useToolsStore } from '../../stores/tools-store'
 import type { AgentSkill } from '@shared/types'
@@ -7,6 +7,7 @@ import type { AgentSkill } from '@shared/types'
 export const Composer: React.FC = () => {
   const [text, setText] = useState('')
   const [suggestEnabled, setSuggestEnabled] = useState(true)
+  const [alwaysAskWebChat, setAlwaysAskWebChat] = useState(false)
   const [selectedSkillIndex, setSelectedSkillIndex] = useState(0)
   const [isSlashDismissed, setIsSlashDismissed] = useState(false)
   const [showTrace, setShowTrace] = useState(false)
@@ -38,13 +39,16 @@ export const Composer: React.FC = () => {
     }
   }
 
-  // Fetch file suggestion settings
+  // Fetch file suggestion & coordinator settings
   useEffect(() => {
     if (window.agentApi?.getFileSuggestionSettings) {
       window.agentApi
         .getFileSuggestionSettings()
         .then((s) => {
-          if (s) setSuggestEnabled(s.enabled ?? true)
+          if (s) {
+            setSuggestEnabled(s.enabled ?? true)
+            setAlwaysAskWebChat(s.alwaysAskWebChat ?? false)
+          }
         })
         .catch(() => {})
     }
@@ -63,6 +67,17 @@ export const Composer: React.FC = () => {
       await window.agentApi.saveFileSuggestionSettings({ enabled: next })
     } catch {
       setSuggestEnabled(!next)
+    }
+  }
+
+  const handleToggleAlwaysWebChat = async () => {
+    if (!window.agentApi?.saveFileSuggestionSettings) return
+    const next = !alwaysAskWebChat
+    setAlwaysAskWebChat(next)
+    try {
+      await window.agentApi.saveFileSuggestionSettings({ alwaysAskWebChat: next })
+    } catch {
+      setAlwaysAskWebChat(!next)
     }
   }
 
@@ -237,7 +252,7 @@ export const Composer: React.FC = () => {
           <span className="truncate">{workspacePath || 'Select workspace...'}</span>
         </button>
 
-        {/* File Suggestion Toggle */}
+        {/* File Selector Toggle */}
         <button
           onClick={handleToggleSuggest}
           className={`flex items-center gap-1.5 px-2 py-0.5 rounded cursor-pointer transition border text-[11px] select-none ${
@@ -247,12 +262,30 @@ export const Composer: React.FC = () => {
           }`}
           title={
             suggestEnabled
-              ? 'File suggestion is enabled (click to disable)'
-              : 'File suggestion is disabled (click to enable)'
+              ? 'Automatic BM25 + gemini-decision-1 file selector is ON (click to disable)'
+              : 'Automatic file selector is OFF (click to enable)'
           }
         >
           <Sparkles size={11} className={suggestEnabled ? 'text-sky-400' : 'text-slate-400'} />
-          <span>Suggest: {suggestEnabled ? 'ON' : 'OFF'}</span>
+          <span>File Selector: {suggestEnabled ? 'ON' : 'OFF'}</span>
+        </button>
+
+        {/* Always Ask WebChat LLM Toggle */}
+        <button
+          onClick={handleToggleAlwaysWebChat}
+          className={`flex items-center gap-1.5 px-2 py-0.5 rounded cursor-pointer transition border text-[11px] select-none ${
+            alwaysAskWebChat
+              ? 'bg-[#1e2127] text-emerald-300 border-emerald-500/40 hover:bg-[#2a2f38]'
+              : 'bg-[#1e2127] text-slate-400 border-[#2c3038] hover:bg-[#2a2f38] hover:text-slate-300'
+          }`}
+          title={
+            alwaysAskWebChat
+              ? 'Always send prompts to Web Chat LLM (skips local MITM direct answers/actions)'
+              : 'Auto triage: MITM coordinator may handle simple tasks locally (click to always ask Web Chat)'
+          }
+        >
+          <MessageSquare size={11} className={alwaysAskWebChat ? 'text-emerald-400' : 'text-slate-400'} />
+          <span>Always WebChat: {alwaysAskWebChat ? 'ON' : 'OFF'}</span>
         </button>
 
         {/* Skills Manager Pill */}

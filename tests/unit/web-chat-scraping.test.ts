@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest'
-import { matchesScrapedBaseline } from '../../src/main/services/web-chat/response-extractor'
+import {
+  buildCleanAssistantTextFunction,
+  matchesScrapedBaseline,
+} from '../../src/main/services/web-chat/response-extractor'
 
 describe('Web Chat Scraping & Copy Candidate Sorting', () => {
   it('correctly sorts DOM nodes in document order without timsort corruption', () => {
@@ -67,5 +70,36 @@ We updated the database pool configuration and increased the maximum connections
     expect(isCodeBlockControl({ className: 'copy-code-button' })).toBe(true)
     expect(isCodeBlockControl({ className: 'btn code-copy-action' })).toBe(true)
     expect(isCodeBlockControl({ className: 'response-copy-btn' })).toBe(false)
+  })
+
+  it('serializes <pre><code> containing triple backticks with a 4+ backtick fence', () => {
+    const scriptBody = buildCleanAssistantTextFunction({
+      getCleanResponseScript: () => '',
+    } as any)
+    const runClean = new Function('node', `${scriptBody}\nreturn cleanAssistantText(node);`)
+    const mockPre = {
+      nodeType: 1,
+      tagName: 'PRE',
+      querySelector: (sel: string) =>
+        sel === 'code'
+          ? {
+              className: 'language-markdown',
+              textContent: '<<<<<<< SEARCH\n```env\nKEY=1\n```\n=======\nKEY=2\n>>>>>>> REPLACE',
+            }
+          : null,
+      getAttribute: () => null,
+      childNodes: [],
+    }
+    const mockRoot = {
+      nodeType: 1,
+      tagName: 'DIV',
+      cloneNode: () => mockRoot,
+      querySelectorAll: () => [],
+      childNodes: [mockPre],
+    }
+
+    const result = String(runClean(mockRoot))
+    expect(result).toContain('````markdown\n<<<<<<< SEARCH')
+    expect(result).toContain('>>>>>>> REPLACE\n````')
   })
 })

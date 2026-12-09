@@ -1,8 +1,8 @@
 ---
 type: process
 status: verified
-verified_date: 2026-12-08
-verified_commit: 35ae1c8
+verified_date: 2026-12-10
+verified_commit: 8b620d9
 consumes:
   - ../objects/runtime/orchestrator.md
   - ../objects/mitm/mitm-coordinator.md
@@ -27,12 +27,12 @@ Separating delivery, decoding, execution, integrity, and follow-up keeps Web Cha
 
 ## Steps
 
-1. Check run budgets (`MAX_AGENT_RUN_MS`, `MAX_AGENT_TURNS`, `MAX_AGENT_TOOL_CALLS`) and cooldown pacing (`src/main/services/agent/orchestrator.ts:641-686`).
-2. Deliver prompt via `sendToWebChat` and gate on `needsIntervention` / `diagnostic` (`src/main/services/agent/orchestrator.ts:701-838`).
-3. Decode response via `decodeWithLocalLlm` (0 ms fast-path or Gated Narrow Decoders, falling back to `ToolCallParser.parse`) (`src/main/services/agent/orchestrator.ts:842-861`, `src/main/services/agent/local-decoder.ts:2089`).
-4. Enforce truncated-mutation guard, batch safety, per-call `validateCall`, repetition/reread guards, and `processToolCall` (`src/main/services/agent/orchestrator.ts:877-1388`).
-5. Run `checkFileIntegrity` on written/patched files; on failure, loop back with `buildErrorFollowUpPrompt` (`src/main/services/agent/orchestrator.ts:1415-1455`).
-6. Run `decideFollowUpWithLocalLlm` (`prepareNaturalToolResults` + deterministic short-circuit or coordinator decision) to either attach verification/self-review and finish, or redact secrets and continue (`src/main/services/agent/orchestrator.ts:1459-1561`).
+1. Check run budgets (`MAX_AGENT_RUN_MS`, `MAX_AGENT_TURNS`, `MAX_AGENT_TOOL_CALLS`) and cooldown pacing (`src/main/services/agent/orchestrator.ts:727-790`).
+2. Deliver prompt via `sendToWebChat` and gate on `needsIntervention` / `diagnostic` (`src/main/services/agent/orchestrator.ts:796-890`).
+3. Decode response via `decodeWithLocalLlm` (0 ms fast-path or Gated Narrow Decoders, falling back to `ToolCallParser.parse`) (`src/main/services/agent/local-decoder.ts:2112`).
+4. Enforce truncated-mutation guard, batch safety, per-call `validateCall`, repetition/reread guards, and `processToolCall` (`src/main/services/agent/orchestrator.ts:1307-1495`).
+5. Run `checkFileIntegrity` on written/patched files; on failure, loop back with `buildErrorFollowUpPrompt` (`src/main/services/agent/orchestrator.ts:1533`).
+6. Run `decideFollowUpWithLocalLlm` (`prepareNaturalToolResults` + deterministic short-circuit or coordinator decision) to either attach verification/self-review and finish, or redact secrets and continue (`src/main/services/agent/local-decoder.ts:2512`).
 
 ## If you change this
 

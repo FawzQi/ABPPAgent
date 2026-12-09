@@ -3,8 +3,8 @@ type: object
 cluster: mitm
 universe: live
 status: verified
-verified_date: 2026-12-08
-verified_commit: 35ae1c8
+verified_date: 2026-12-10
+verified_commit: 8b620d9
 entity: src/main/services/local-llm/ollama-client.ts
 ---
 

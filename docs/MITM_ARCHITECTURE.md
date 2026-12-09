@@ -22,7 +22,7 @@ The **MITM Coordinator Layer** solves this by sitting between the user, the loca
 
 ```mermaid
 flowchart TD
-    U["User Task (handleUserMessage)"] --> S0["Stage 0: Session Lock, /plan or Skill Expansion,\nProject Tree + Codebase Context + RunState"]
+    U["User Task (handleUserMessage)"] --> S0["Stage 0: Session Lock, /plan or Skill Expansion,\nProject Tree + RunState"]
     S0 --> T["Stage 1: MITM Triage (triageUserTask)"]
 
     T -->|route: refuse| REF["Finish with Refusal Message"]
@@ -30,7 +30,7 @@ flowchart TD
     LD -->|All OK| FIN1["Finish Immediately\n(0 Web Chat Turns)"]
     LD -->|Error / Integrity Issue| ESC_ERR["Assemble Escalation Prompt\n+ Error Report"]
 
-    T -->|route: escalate_webchat| S2["Stage 2: Run Read-Only Dependency Checks\n+ Attach up to 5 Relevant Files\n+ Append SIMPLE_OUTPUT_FORMAT_HINT"]
+    T -->|route: escalate_webchat| S2["Stage 2: Run Read-Only Dependency Checks\n+ BM25 / gemini-decision-1 File Selector (up to 5 files)\n+ Append SIMPLE_OUTPUT_FORMAT_HINT"]
 
     ESC_ERR --> WC
     S2 --> WC["Stage 3: Send Prompt to Web Chat\n(sendToWebChat DOM Automation)"]
@@ -57,7 +57,7 @@ flowchart TD
 
 ## 3. Coordinator LLM Backend (Cloud Round-Robin + Local Fallback)
 
-All structured MITM decisions (triage, decoding gates, non-file output summarization, follow-up decision) go through `coordinatorChatStructured` in [coordinator-client.ts](file:///home/faiq/data/arts/ABPPAgent/src/main/services/local-llm/coordinator-client.ts).
+All structured MITM decisions (triage, decoding gates, non-file output summarization, follow-up decision) go through `coordinatorChatStructured` in [coordinator-client.ts](../src/main/services/local-llm/coordinator-client.ts). Fast binary/scoring decisions (file-relevance ranking and ambiguous bash-block classification) can additionally use `callGeminiDecision` (`gemini-decision-1` via `/v1beta/decisions`) in [decision-client.ts](../src/main/services/local-llm/decision-client.ts).
 
 ### Backend Resolution (`backend: 'auto' | 'gemini' | 'ollama'`)
 1. Default backend is `'auto'` (overridable via `ABPP_COORDINATOR_BACKEND` or `ABPP_DECODER_BACKEND`).
@@ -66,28 +66,27 @@ All structured MITM decisions (triage, decoding gates, non-file output summariza
    - Each call alternates starting model via `resolveGeminiCandidateOrder`, spreading traffic across two independent rate-limit buckets.
    - Calls Gemini `:generateContent` with `temperature: 0`, `responseMimeType: 'application/json'`, and `responseSchema` converted via `toGeminiSchema`.
    - On retryable errors (`429`, `503`, `500`, `404`, timeout/quota), it retries the other Gemini model in the pool.
-3. **Direct Local Fallback**: If all Gemini candidates fail (or no API key is configured, or `backend === 'ollama'`), it falls back **directly to local Ollama** (`chatStructured` in [ollama-client.ts](file:///home/faiq/data/arts/ABPPAgent/src/main/services/local-llm/ollama-client.ts)) using `DEFAULT_OLLAMA_MODEL = 'qwen2.5:3b'` with JSON-schema grammar enforcement.
+3. **Direct Local Fallback**: If all Gemini candidates fail (or no API key is configured, or `backend === 'ollama'`), it falls back **directly to local Ollama** (`chatStructured` in [ollama-client.ts](../src/main/services/local-llm/ollama-client.ts)) using `DEFAULT_OLLAMA_MODEL = 'qwen2.5:3b'` with JSON-schema grammar enforcement.
 
 ---
 
 ## 4. Stage 0: Receiving the Task & Preparing Context
 
-Entry point: `AgentOrchestrator.handleUserMessage` in [orchestrator.ts](file:///home/faiq/data/arts/ABPPAgent/src/main/services/agent/orchestrator.ts).
+Entry point: `AgentOrchestrator.handleUserMessage` in [orchestrator.ts](../src/main/services/agent/orchestrator.ts).
 
 1. **Session Concurrency**: Acquires a per-session `KeyedLock`. If a run is already active, the incoming message is queued in FIFO order (`pendingMessages`)—or interrupts the current run first if `options.interrupt` is set.
 2. **Mode & Skill Expansion**:
    - `/plan ...` activates read-only Plan Mode instructions.
    - Slash commands matching enabled skills (`SkillsService.matchSlashCommand`) inject the skill's directives into `effectiveUserText`.
 3. **Workspace Grounding**:
-   - `buildWorkspaceTree` ([repo-instructions.ts](file:///home/faiq/data/arts/ABPPAgent/src/main/services/agent/repo-instructions.ts)) builds a clean folder tree: ignores noise directories (`.git`, `node_modules`, `.gitnexus`, `.archify`, `.claude`, `.agents`, `.wrangler`, etc.), sorts non-dot directories before dot-directories, and lists root-level files first so important config/docs are never crowded out.
-   - `generateCodebaseContext` adds relevant file context (GitNexus + BM25 + recency).
+   - `buildWorkspaceTree` ([repo-instructions.ts](../src/main/services/agent/repo-instructions.ts)) builds a clean folder tree: ignores noise directories (`.git`, `node_modules`, `.gitnexus`, `.archify`, `.claude`, `.agents`, `.wrangler`, etc.), sorts non-dot directories before dot-directories, and lists root-level files first so important config/docs are never crowded out.
 4. **Durable RunState**: If an earlier run was paused with incomplete progress, `buildResumeBlock` prepends the previous state before calling `initRunState` and entering `runLoop`.
 
 ---
 
 ## 5. Stage 1: MITM Triage
 
-Before touching Web Chat, `runLoop` calls `triageUserTask` ([mitm-coordinator.ts](file:///home/faiq/data/arts/ABPPAgent/src/main/services/agent/mitm-coordinator.ts)).
+Before touching Web Chat, `runLoop` calls `triageUserTask` ([mitm-coordinator.ts](../src/main/services/agent/mitm-coordinator.ts)) — unless the user enabled **Always WebChat** (`alwaysAskWebChat`), which bypasses local triage and goes straight to Stage 2 file selection and Web Chat escalation.
 
 ### What Triage Sees
 - `Workspace` path and `OS` platform (`process.platform`)
@@ -112,14 +111,15 @@ When escalating to Web Chat (`orchestrator.ts` → `mitm-coordinator.ts`):
 1. **Read-Only Dependency Checks (`runReadOnlyDependencyChecks`)**:
    - Each command is validated against `SAFE_READONLY_DEP_RE` (no shell metacharacters `[;&|`$><\r\n]`, max 80 chars, only version/existence checks).
    - Executed via `execFileSync` (4 s timeout, no shell interpolation); first 3 lines of output are captured.
-2. **Pre-Registering Read Files**:
-   - Any `neededFiles` entry that exists and is ≤ 6,000 bytes is automatically registered via `recordRead(session.id, abs)` so that if Web Chat immediately proposes a `replace_file_content` patch on Turn 1, the read-before-edit guard passes without wasting a turn.
+2. **Relevant File Selection & Pre-Registering Read Files**:
+   - When the automatic **File Selector** toggle is enabled, `selectRelevantFilesWithDecision` ([file-selector.ts](../src/main/services/agent/file-selector.ts)) pre-ranks workspace files via BM25 and scores top candidates with `gemini-decision-1` ([decision-client.ts](../src/main/services/local-llm/decision-client.ts)), merging up to 5 relevant files with triage's `neededFiles`.
+   - Any attached file that exists and is ≤ 6,000 bytes is automatically registered via `recordRead(session.id, abs)` so that if Web Chat immediately proposes a `replace_file_content` patch on Turn 1, the read-before-edit guard passes without wasting a turn.
 3. **Prompt Assembly (`assembleEscalationPrompt`)**:
    - Combines:
      - `Workspace: <root>` + `Project Tree`
      - `System Environment:` (dependency check outputs, if any)
      - `Relevant Files:` (each file capped at `MAX_CONTEXT_FILE_CHARS = 6,000`, total capped at `MAX_TOTAL_CONTEXT_CHARS = 18,000`)
-     - `SIMPLE_OUTPUT_FORMAT_HINT` ([base-prompt.ts](file:///home/faiq/data/arts/ABPPAgent/src/main/services/agent/base-prompt.ts)) — lightweight, natural-language hints (`File: <path>`, `<<<<<<< SEARCH / ======= / >>>>>>> REPLACE`, `Run:`, `## Usage` for non-executable examples, 4-backtick outer fence for `.md` files)
+     - `SIMPLE_OUTPUT_FORMAT_HINT` ([base-prompt.ts](../src/main/services/agent/base-prompt.ts)) — lightweight, natural-language hints (`File: <path>`, `<<<<<<< SEARCH / ======= / >>>>>>> REPLACE`, `Run:`, `## Usage` for non-executable examples, 4-backtick outer fence for `.md` files)
      - The user's original task.
 
 ---
@@ -128,10 +128,10 @@ When escalating to Web Chat (`orchestrator.ts` → `mitm-coordinator.ts`):
 
 Inside `while ((currentPrompt || pendingInitialResponse) && !signal.aborted)`:
 
-1. **Run Budgets**: Checks `MAX_AGENT_RUN_MS` (30 min), `MAX_AGENT_TURNS` (80), and `MAX_AGENT_TOOL_CALLS` (200) from [budget.ts](file:///home/faiq/data/arts/ABPPAgent/src/main/services/agent/budget.ts).
+1. **Run Budgets**: Checks `MAX_AGENT_RUN_MS` (30 min), `MAX_AGENT_TURNS` (80), and `MAX_AGENT_TOOL_CALLS` (200) from [budget.ts](../src/main/services/agent/budget.ts).
 2. **Cooldown Pacing**: Waits until `cooldownExpiresAt` (`cooldownTimerMs` + random jitter) before sending.
 3. **DOM Delivery (`sendToWebChat`)**:
-   - Managed by [web-chat-service.ts](file:///home/faiq/data/arts/ABPPAgent/src/main/services/web-chat/web-chat-service.ts), [prompt-delivery.ts](file:///home/faiq/data/arts/ABPPAgent/src/main/services/web-chat/prompt-delivery.ts), and provider profiles in `src/main/services/web-chat/profiles/*.ts` (hidden `BrowserWindow` using partition `persist:AnythingButProPlan-webchat`).
+   - Managed by [web-chat-service.ts](../src/main/services/web-chat/web-chat-service.ts), [prompt-delivery.ts](../src/main/services/web-chat/prompt-delivery.ts), and provider profiles in `src/main/services/web-chat/profiles/*.ts` (hidden `BrowserWindow` using partition `persist:AnythingButProPlan-webchat`).
    - Types/pastes the prompt, clicks Send, monitors generation completion, and scrapes the final response.
 4. **Error & Intervention Handling**:
    - **Human Intervention** (`needsIntervention`: login required, CAPTCHA, busy server) → immediately pauses the session so the operator can intervene.
@@ -141,7 +141,7 @@ Inside `while ((currentPrompt || pendingInitialResponse) && !signal.aborted)`:
 
 ## 8. Stage 4: Decoding the Web Chat Response
 
-The raw Markdown response from Web Chat is passed to `decodeWithLocalLlm` in [local-decoder.ts](file:///home/faiq/data/arts/ABPPAgent/src/main/services/agent/local-decoder.ts).
+The raw Markdown response from Web Chat is passed to `decodeWithLocalLlm` in [local-decoder.ts](../src/main/services/agent/local-decoder.ts).
 
 ### 8.1 Block Extraction (`extractResponseBlocks`)
 1. Strips `<thought>...</thought>` and `<think>...</think>` blocks.
@@ -166,7 +166,7 @@ When the Web Chat reply is free-form prose without strict directives, ABPPAgent 
   - Inline `Run: <cmd>` lines are extracted deterministically.
 - **Branch 1 — Response has fenced blocks** (Gates 1–3 run in parallel via `Promise.all`):
   - **Gate 1 — File-Path Mapper**: Maps each `code`/`patch` `BLOCK_ID` to its target file path (or `""` if illustrative only). Validated by `isValidDecodedFilePath` (rejects trailing `/`, bare language names like `javascript`, directory paths, and non-file tokens like `R@k` or `MRR` unless in `EXTENSIONLESS_FILENAMES` like `Dockerfile`/`Makefile`). If any path is invalid, runs **1× conditional repair**.
-  - **Gate 2 — Pure Binary Bash Classifier**: Runs only on remaining ambiguous bash blocks, classifying each strictly as `execute_now` or `ignore_usage`.
+  - **Gate 2 — Pure Binary Bash Classifier**: Runs only on remaining ambiguous bash blocks, classifying each strictly as `execute_now` or `ignore_usage` (tries `callGeminiDecision` first when available, falling back to `coordinatorChatStructured`).
   - **Gate 3 — Side-Action Extractor**: Triggered **only** when prose contains read/delete verbs + path-like tokens alongside code blocks; extracts extra `read_paths` / `delete_paths`.
 - **Branch 2 — Response has NO fenced blocks**:
   - **Gate 4 — No-Block Intent Router**: Classifies prose into `run_commands` (verified verbatim against `rawResponse`), `read_files`, `delete_files`, `ask_user`, or `finish`.
@@ -178,12 +178,12 @@ Before returning decoded `write_file` calls, ABPPAgent checks whether the target
 
 ## 9. Stage 5: Validation, Safety Gates & Local Tool Execution
 
-Back in `AgentOrchestrator.runLoop` ([orchestrator.ts](file:///home/faiq/data/arts/ABPPAgent/src/main/services/agent/orchestrator.ts)):
+Back in `AgentOrchestrator.runLoop` ([orchestrator.ts](../src/main/services/agent/orchestrator.ts)):
 
 1. **Truncated Mutation Guard**: Fails closed if a truncated response contains any mutating tool (`isMutatingTool`).
 2. **Batch Safety**: Rejects batches that mix `UNBATCHABLE_TOOLS` (`read_file_full`, `copy_file_to_chat`, `read_full_file`) with other tools.
 3. **Per-Call Gates** (executed sequentially with `toolExecutionDelayMs`, default 150 ms):
-   - **`validateCall`** ([workspace-state.ts](file:///home/faiq/data/arts/ABPPAgent/src/main/services/agent/workspace-state.ts)): Strips markdown-link wrappers, rejects out-of-workspace/non-filesystem paths, enforces required arguments (`TOOL_REQUIRED_PARAMETERS`), and normalizes paths to absolute.
+   - **`validateCall`** ([workspace-state.ts](../src/main/services/agent/workspace-state.ts)): Strips markdown-link wrappers, rejects out-of-workspace/non-filesystem paths, enforces required arguments (`TOOL_REQUIRED_PARAMETERS`), and normalizes paths to absolute.
    - **Repetition Guard**: Blocks repeating the exact same failed/empty call from the last 20 calls—with an explicit exemption for read-before-edit prerequisite errors so retrying `replace_file_content` after `read_file` succeeds.
    - **Reread Guard (`checkReread`)**: Warns on the first redundant full reread of an unchanged file and blocks subsequent ones.
    - **Permission Gateway (`PermissionGateway.evaluate`)**: Enforces `customTools` toggles, Plan Mode read-only rules, and `autoApprove` vs interactive user approval.
@@ -198,7 +198,7 @@ Back in `AgentOrchestrator.runLoop` ([orchestrator.ts](file:///home/faiq/data/ar
 
 ## 10. Stage 6: Post-Mutation File Integrity Gate
 
-Immediately after tool execution (when in MITM decoder mode and `recoveryAttempts < 3`), `runLoop` runs `checkFileIntegrity` ([mitm-coordinator.ts](file:///home/faiq/data/arts/ABPPAgent/src/main/services/agent/mitm-coordinator.ts)) on every successfully written or patched file:
+Immediately after tool execution (when in MITM decoder mode and `recoveryAttempts < 3`), `runLoop` runs `checkFileIntegrity` ([mitm-coordinator.ts](../src/main/services/agent/mitm-coordinator.ts)) on every successfully written or patched file:
 
 | File Type | Check Performed |
 | :--- | :--- |
@@ -214,7 +214,7 @@ If any file fails integrity verification, the orchestrator increments `recoveryA
 
 ## 11. Stage 7: Tool-Result Budgeting & Follow-Up Decision
 
-If all mutated files pass integrity checks, `runLoop` calls `decideFollowUpWithLocalLlm` ([local-decoder.ts](file:///home/faiq/data/arts/ABPPAgent/src/main/services/agent/local-decoder.ts)).
+If all mutated files pass integrity checks, `runLoop` calls `decideFollowUpWithLocalLlm` ([local-decoder.ts](../src/main/services/agent/local-decoder.ts)).
 
 ### 11.1 Tool-Result Preparation (`prepareNaturalToolResults`)
 Before anything is sent back to Web Chat:
@@ -264,16 +264,18 @@ Suppose the user asks: *"Handle HTTP 429 rate-limit responses in the frontend ch
 
 | File | Responsibility |
 | :--- | :--- |
-| [src/main/services/agent/orchestrator.ts](file:///home/faiq/data/arts/ABPPAgent/src/main/services/agent/orchestrator.ts) | Main `handleUserMessage` + `runLoop`, session locking, guards, permissions, tool execution, verification. |
-| [src/main/services/agent/mitm-coordinator.ts](file:///home/faiq/data/arts/ABPPAgent/src/main/services/agent/mitm-coordinator.ts) | Stage 1 triage (`triageUserTask`), `materializeDirectCalls`, `runReadOnlyDependencyChecks`, `assembleEscalationPrompt`, `checkFileIntegrity`, `buildErrorFollowUpPrompt`. |
-| [src/main/services/agent/local-decoder.ts](file:///home/faiq/data/arts/ABPPAgent/src/main/services/agent/local-decoder.ts) | `extractResponseBlocks`, `decodeWithLocalLlm`, `decodeWithGatedNarrowDecoders` (Gates 1–4), `upgradePartialOverwritesToPatches`, `prepareNaturalToolResults`, `decideFollowUpWithLocalLlm`. |
-| [src/main/services/local-llm/coordinator-client.ts](file:///home/faiq/data/arts/ABPPAgent/src/main/services/local-llm/coordinator-client.ts) | `coordinatorChatStructured`, Gemini round-robin (`gemini-3.5-flash-lite` ↔ `gemini-3.1-flash-lite`), direct Ollama fallback. |
-| [src/main/services/local-llm/ollama-client.ts](file:///home/faiq/data/arts/ABPPAgent/src/main/services/local-llm/ollama-client.ts) | Local Ollama structured JSON client (`DEFAULT_OLLAMA_MODEL = 'qwen2.5:3b'`). |
-| [src/main/services/agent/base-prompt.ts](file:///home/faiq/data/arts/ABPPAgent/src/main/services/agent/base-prompt.ts) | `SIMPLE_OUTPUT_FORMAT_HINT` and customizable prompt templates (`custom-prompts.json`). |
-| [src/main/services/agent/budget.ts](file:///home/faiq/data/arts/ABPPAgent/src/main/services/agent/budget.ts) | Run & output limits (`MAX_AGENT_TURNS = 80`, `MAX_AGENT_TOOL_CALLS = 200`, `MAX_AGENT_RUN_MS = 30 min`, `MAX_TURN_RESULTS_CHARS = 80,000`, `MAX_NON_FILE_RESULT_CHARS = 2,000`). |
-| [src/main/services/agent/repo-instructions.ts](file:///home/faiq/data/arts/ABPPAgent/src/main/services/agent/repo-instructions.ts) | `buildWorkspaceTree` (filtered, non-dot-first, root-files-first project tree). |
-| [src/main/services/web-chat/web-chat-service.ts](file:///home/faiq/data/arts/ABPPAgent/src/main/services/web-chat/web-chat-service.ts) | Web Chat DOM automation entrypoint (`sendToWebChat`, provider profiles, scraping). |
-| [scripts/bench-decoder.ts](file:///home/faiq/data/arts/ABPPAgent/scripts/bench-decoder.ts) | Live benchmark harness for evaluating decoder accuracy & latency across Gemini round-robin and Ollama models. |
+| [src/main/services/agent/orchestrator.ts](../src/main/services/agent/orchestrator.ts) | Main `handleUserMessage` + `runLoop`, session locking, guards, permissions, tool execution, verification. |
+| [src/main/services/agent/mitm-coordinator.ts](../src/main/services/agent/mitm-coordinator.ts) | Stage 1 triage (`triageUserTask`), `materializeDirectCalls`, `runReadOnlyDependencyChecks`, `assembleEscalationPrompt`, `checkFileIntegrity`, `buildErrorFollowUpPrompt`. |
+| [src/main/services/agent/file-selector.ts](../src/main/services/agent/file-selector.ts) | BM25 pre-ranking + `gemini-decision-1` relevance scoring (`selectRelevantFilesWithDecision`) for Stage 2 context attachment. |
+| [src/main/services/agent/local-decoder.ts](../src/main/services/agent/local-decoder.ts) | `extractResponseBlocks`, `decodeWithLocalLlm`, `decodeWithGatedNarrowDecoders` (Gates 1–4), `upgradePartialOverwritesToPatches`, `prepareNaturalToolResults`, `decideFollowUpWithLocalLlm`. |
+| [src/main/services/local-llm/coordinator-client.ts](../src/main/services/local-llm/coordinator-client.ts) | `coordinatorChatStructured`, Gemini round-robin (`gemini-3.5-flash-lite` ↔ `gemini-3.1-flash-lite`), direct Ollama fallback. |
+| [src/main/services/local-llm/decision-client.ts](../src/main/services/local-llm/decision-client.ts) | `callGeminiDecision` client targeting Gemini Decisions API (`gemini-decision-1`) for file scoring and Gate 2 bash classification. |
+| [src/main/services/local-llm/ollama-client.ts](../src/main/services/local-llm/ollama-client.ts) | Local Ollama structured JSON client (`DEFAULT_OLLAMA_MODEL = 'qwen2.5:3b'`). |
+| [src/main/services/agent/base-prompt.ts](../src/main/services/agent/base-prompt.ts) | `SIMPLE_OUTPUT_FORMAT_HINT` and customizable prompt templates (`custom-prompts.json`). |
+| [src/main/services/agent/budget.ts](../src/main/services/agent/budget.ts) | Run & output limits (`MAX_AGENT_TURNS = 80`, `MAX_AGENT_TOOL_CALLS = 200`, `MAX_AGENT_RUN_MS = 30 min`, `MAX_TURN_RESULTS_CHARS = 80,000`, `MAX_NON_FILE_RESULT_CHARS = 2,000`). |
+| [src/main/services/agent/repo-instructions.ts](../src/main/services/agent/repo-instructions.ts) | `buildWorkspaceTree` (filtered, non-dot-first, root-files-first project tree). |
+| [src/main/services/web-chat/web-chat-service.ts](../src/main/services/web-chat/web-chat-service.ts) | Web Chat DOM automation entrypoint (`sendToWebChat`, provider profiles, scraping). |
+| [scripts/bench-decoder.ts](../scripts/bench-decoder.ts) | Live benchmark harness for evaluating decoder accuracy & latency across Gemini round-robin and Ollama models. |
 
 ### Environment Variables
 

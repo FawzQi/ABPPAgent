@@ -7,7 +7,7 @@ Stable testing rules for ABPPAgent. Referenced from [AGENTS.md](../AGENTS.md).
 - `npm test` runs `vitest run` over `tests/unit/**/*.test.ts` in a **Node** environment (no jsdom, no global setup file).
 - Single file: `npx vitest run tests/unit/parser.test.ts`
 - Single test: `npx vitest run tests/unit/parser.test.ts -t "<name>"`
-- Verification gate before finishing any code change: `npm run typecheck && npm test` (add `npm run build` for Vite/Electron/preload/renderer changes).
+- Verification gate before finishing any code change: `npm run typecheck && npm test && npm run docs:check` (add `npm run build` for Vite/Electron/preload/renderer changes).
 
 ## Electron & Persistence Gotchas
 
@@ -20,5 +20,5 @@ Stable testing rules for ABPPAgent. Referenced from [AGENTS.md](../AGENTS.md).
 - **Web Chat provider tests** (`web-chat-profiles.test.ts`, `web-chat-scraping.test.ts`, `web-chat-subservices.test.ts`) assert **generated script source strings**. Changing selector scripts in `src/main/services/web-chat/` without updating expectations will fail the suite.
 - **`tests/unit/skills-verification.test.ts`** requires a `graphify` skill installed in `~/.claude/skills` or `~/.gemini/config/skills`. Failure on a machine without it is an environment prerequisite, not a code bug.
 - **`tests/unit/skills-service.test.ts`** shells out to real `git` (`init`/`commit`) in temporary directories.
-- **Agent eval fixtures** live in `tests/fixtures/agent-evals.json`. `npm run eval:agent` only prints fixture metadata; actual replay happens in `tests/unit/orchestrator.test.ts` via the injectable `ModelTurn` seam.
+- **Agent eval fixtures** live in `tests/fixtures/agent-evals.json`. `npm run eval:agent` runs `scripts/run-agent-evals.mjs`, which replays all 16 fixtures through the real orchestrator via `tests/unit/eval-harness.test.ts` and prints the aggregate report.
 - **Live MITM decoder benchmark** lives in `scripts/bench-decoder.ts` (bundled with `esbuild` + `scripts/bench-electron-stub.js` to run against live Gemini round-robin and Ollama models).

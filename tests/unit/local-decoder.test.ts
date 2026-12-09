@@ -966,4 +966,203 @@ print("ok")
     expect(isValidDecodedFilePath('Dockerfile')).toBe('Dockerfile')
     expect(isValidDecodedFilePath('Makefile')).toBe('Makefile')
   })
+
+  it('scopes execution strictly to ## Actions and ignores quoted code/bash inside ## Report in 0ms', async () => {
+    const raw = [
+      '## Actions',
+      'Read: services/chatbot-worker/src/gemini.ts',
+      'Read: services/chatbot-worker/src/workersAI.ts',
+      'Run:',
+      '```bash',
+      'wc -c services/chatbot-worker/src/knowledge.json',
+      '```',
+      '',
+      '## Report',
+      'Faktanya di `services/chatbot-worker/src/index.ts` baris 122-150:',
+      '```ts',
+      'const rerankMode = (c.env?.RERANK_MODE || "rrf").toLowerCase();',
+      '...',
+      'relevantChunks = rrfRerank(candidates, 6);',
+      '```',
+      'Contoh pemakaian:',
+      '```bash',
+      'npx wrangler deploy',
+      '```',
+    ].join('\n')
+
+    const res = await decodeWithLocalLlm(raw, { userTask: 'audit dokumentasi chatbot' })
+    expect(res.ok).toBe(true)
+    expect(res.durationMs).toBe(0)
+    expect(res.parsed?.finished).toBe(false)
+    expect(res.parsed?.toolCalls.map((c) => c.name)).toEqual(['read_file', 'read_file', 'run_command'])
+    expect(res.parsed?.toolCalls[0].arguments.AbsolutePath).toBe('services/chatbot-worker/src/gemini.ts')
+    expect(res.parsed?.toolCalls[1].arguments.AbsolutePath).toBe('services/chatbot-worker/src/workersAI.ts')
+    expect(res.parsed?.toolCalls[2].arguments.CommandLine).toBe('wc -c services/chatbot-worker/src/knowledge.json')
+  })
+
+  it('finishes in 0ms when ## Actions is None even if ## Report contains quoted code blocks', async () => {
+    const raw = [
+      '## Actions',
+      'None',
+      '',
+      '## Report',
+      'Faktanya di `services/chatbot-worker/src/index.ts`:',
+      '```ts',
+      'if (!result) {',
+      '  result = await askWorkersAI(prompt, relevantChunks, c.env?.AI, deadlineMs);',
+      '}',
+      '```',
+    ].join('\n')
+
+    const res = await decodeWithLocalLlm(raw, { userTask: 'audit dokumentasi chatbot' })
+    expect(res.ok).toBe(true)
+    expect(res.durationMs).toBe(0)
+    expect(res.parsed?.finished).toBe(true)
+    expect(res.parsed?.toolCalls).toEqual([])
+  })
+
+  it('skips quoted audit excerpts (Faktanya / baris / ...) without ## Actions and routes blocked file requests to Gate 3', async () => {
+    const raw = [
+      '## Hasil audit',
+      'Faktanya di `services/chatbot-worker/src/index.ts` baris 156-158:',
+      '```ts',
+      'if (!result) {',
+      '  result = await askWorkersAI(prompt, relevantChunks, c.env?.AI, deadlineMs);',
+      '}',
+      '```',
+      'Faktanya `index.ts` baris 122-150:',
+      '```ts',
+      'const rerankMode = (c.env?.RERANK_MODE || "rrf").toLowerCase();',
+      '...',
+      'relevantChunks = rrfRerank(candidates, 6);',
+      '```',
+      'Saya terblokir. Silakan kirim file berikut:',
+      '- `services/chatbot-worker/src/gemini.ts`',
+      '- `services/chatbot-worker/src/workersAI.ts`',
+    ].join('\n')
+
+    const ext = extractResponseBlocks(raw)
+    const mockChat = vi.fn(async (req: any) => {
+      const sys = String(req.messages?.[0]?.content || '')
+      // Gate 1 must NOT be called because both code blocks are quoted excerpts
+      expect(sys).not.toContain('file-path mapper')
+      if (sys.includes('read_paths')) {
+        return {
+          ok: true,
+          data: {
+            read_paths: ['services/chatbot-worker/src/gemini.ts', 'services/chatbot-worker/src/workersAI.ts'],
+            delete_paths: [],
+          },
+          durationMs: 5,
+        }
+      }
+      if (sys.includes('"read_files"')) {
+        return {
+          ok: true,
+          data: {
+            intent: 'read_files',
+            paths: ['services/chatbot-worker/src/gemini.ts', 'services/chatbot-worker/src/workersAI.ts'],
+          },
+          durationMs: 5,
+        }
+      }
+      return { ok: true, data: {}, durationMs: 1 }
+    })
+
+    const res = await decodeWithGatedNarrowDecoders(raw, ext, {
+      userTask: 'audit dokumentasi chatbot',
+      structuredChatFn: mockChat as any,
+    })
+
+    expect(res.ok).toBe(true)
+    expect(res.parsed?.finished).toBe(false)
+    expect(res.parsed?.toolCalls.some((c) => c.name === 'write_file')).toBe(false)
+    expect(res.parsed?.toolCalls.map((c) => c.arguments.AbsolutePath)).toEqual([
+      'services/chatbot-worker/src/gemini.ts',
+      'services/chatbot-worker/src/workersAI.ts',
+    ])
+  })
+
+  it('keeps inner triple-backticks intact inside a 3-backtick SEARCH/REPLACE patch block', async () => {
+    const raw = [
+      '## Actions',
+      '',
+      'File: CHATBOT_SETUP.md',
+      '```markdown',
+      '<<<<<<< SEARCH',
+      '         Last:     Static temporary-busy notice (model: "service-fallback")',
+      '',
+      '### 6.1 Endpoints',
+      '=======',
+      '         Last:     Static temporary-busy notice (model: "service-fallback")',
+      '```',
+      '',
+      '### 6.1 Endpoints',
+      '>>>>>>> REPLACE',
+      '',
+      '<<<<<<< SEARCH',
+      '- **Prompt size:** prompts longer than `MAX_PROMPT_LENGTH` are rejected.',
+      '```',
+      '=======',
+      '- **Prompt size:** prompts longer than `MAX_PROMPT_LENGTH` are rejected.',
+      '>>>>>>> REPLACE',
+      '```',
+    ].join('\n')
+
+    const res = await decodeWithLocalLlm(raw, { userTask: 'update CHATBOT_SETUP.md' })
+    expect(res.ok).toBe(true)
+    expect(res.durationMs).toBe(0)
+    expect(res.parsed?.toolCalls).toHaveLength(1)
+    expect(res.parsed?.toolCalls[0].name).toBe('apply_patch')
+    expect(res.parsed?.toolCalls[0].arguments.TargetFile).toBe('CHATBOT_SETUP.md')
+    expect(res.parsed?.toolCalls[0].arguments.Edits).toHaveLength(2)
+    expect(res.parsed?.toolCalls[0].arguments.Edits[0].ReplacementContent).toContain('```')
+    expect(res.parsed?.toolCalls[0].arguments.Edits[1].TargetContent).toContain('```')
+  })
+
+  it('salvages explicit Run: verification commands in ## Report while ignoring bare code/usage blocks', async () => {
+    const raw = [
+      '## Actions',
+      '',
+      'File: services/chatbot-worker/README.md',
+      '````markdown',
+      '<<<<<<< SEARCH',
+      '- TypeSafe Jev guardrails',
+      '=======',
+      '- Gemini Decision 1 guardrails',
+      '>>>>>>> REPLACE',
+      '````',
+      '',
+      '## Report',
+      '',
+      'Quoted snippet (must be ignored):',
+      '```bash',
+      'echo "bare bash in report must NOT run"',
+      '```',
+      '',
+      '### Verifikasi setelah apply',
+      '',
+      'Run:',
+      '```bash',
+      'grep -nE "TypeSafe" services/chatbot-worker/README.md || echo "clean"',
+      '```',
+      '',
+      '## Usage',
+      'Run:',
+      '```bash',
+      'echo "usage section must NOT run"',
+      '```',
+    ].join('\n')
+
+    const res = await decodeWithLocalLlm(raw, { userTask: 'update README and verify' })
+    expect(res.ok).toBe(true)
+    expect(res.durationMs).toBe(0)
+    expect(res.parsed?.toolCalls.map((c) => c.name)).toEqual([
+      'replace_file_content',
+      'run_command',
+    ])
+    expect(res.parsed?.toolCalls[1].arguments.CommandLine).toBe(
+      'grep -nE "TypeSafe" services/chatbot-worker/README.md || echo "clean"',
+    )
+  })
 })

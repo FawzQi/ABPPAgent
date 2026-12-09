@@ -8,7 +8,7 @@ One job: let an agent answer "what is X", "how does Y move", and "what else move
 | :--- | :--- |
 | `live` | In force on `master`. Implement and cite against these. |
 | `leftover` | Present on disk, no longer the primary path (e.g., legacy JSON-envelope parser path used in mocked unit tests, or `_archive/testapi.py`). Touch only when that path is in scope. |
-| `ghost` | Named in types or docs, not wired at runtime (e.g., `WebChatSendResult.diagnostic = 'stale'`). Do not implement against these. |
+| `ghost` | Named in types or docs, not wired at runtime. Do not implement against these. |
 
 ## Walk Order
 
@@ -21,3 +21,4 @@ One job: let an agent answer "what is X", "how does Y move", and "what else move
 
 - Rebuild cluster indexes: `python3 -I _tools/index.py objects/<cluster>`
 - Verify all relative links resolve: `python3 -I _tools/links.py`
+- Run full doc health & drift check (from repo root): `npm run docs:check`

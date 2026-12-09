@@ -1,8 +1,8 @@
 # ABPPAgent
 
-Standalone Web-Chat powered Electron + TypeScript coding agent with a fast MITM coordinator layer (Gemini Flash-Lite round-robin + local Ollama fallback).
+Standalone Web-Chat powered Electron + TypeScript coding agent with a fast MITM coordinator layer (Gemini Flash-Lite round-robin + `gemini-decision-1` + local Ollama fallback).
 
-Operator agreement: think before coding, surface assumptions, keep changes minimal and surgical, and verify with `npm run typecheck && npm test` (plus `npm run build` when touching `electron.vite.config.ts`, Electron entrypoints, preload, or renderer).
+Operator agreement: think before coding, surface assumptions, keep changes minimal and surgical, and verify with `npm run typecheck && npm test && npm run docs:check` (plus `npm run build` when touching `electron.vite.config.ts`, Electron entrypoints, preload, or renderer). When adding/renaming/refactoring modules in `src/main/services/` or changing runtime flows, sync the affected `map/` cards and docs (use the `icm-sync` skill).
 
 ## Commands
 
@@ -11,7 +11,8 @@ npm run dev            # electron-vite dev (main + preload + renderer, HMR)
 npm run typecheck      # tsc -p tsconfig.node.json && tsc -p tsconfig.json
 npm test               # vitest run (tests/unit/**/*.test.ts, node env)
 npm run build          # electron-vite build -> out/
-npm run eval:agent     # prints fixture metadata (replay runs in orchestrator.test.ts)
+npm run eval:agent     # replays 16 eval fixtures via tests/unit/eval-harness.test.ts
+npm run docs:check     # verifies links, citations, and map/ card freshness
 npm run package:linux  # build + electron-builder -> release/
 ```
 

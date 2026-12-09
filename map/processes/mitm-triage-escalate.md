@@ -1,10 +1,11 @@
 ---
 type: process
 status: verified
-verified_date: 2026-12-08
-verified_commit: 35ae1c8
+verified_date: 2026-12-10
+verified_commit: 8b620d9
 consumes:
   - ../objects/mitm/mitm-coordinator.md
+  - ../objects/mitm/file-selector.md
   - ../objects/mitm/coordinator-client.md
   - ../objects/runtime/workspace-state-permissions.md
 produces:
@@ -25,10 +26,10 @@ Prevents wasting slow Web Chat turns on trivial file/CLI requests while ensuring
 
 ## Steps
 
-1. Extract user-pasted code blocks into `[BLOCK_n]` skeleton and run `triageUserTask` (`src/main/services/agent/mitm-coordinator.ts:206-236`).
-2. If `route === 'refuse'` or `local_direct` with `directAnswer`, finish immediately (`src/main/services/agent/orchestrator.ts:552-560`).
-3. If `local_direct` with `directCalls`, validate and execute locally, then run `checkFileIntegrity`; on any failure, auto-escalate with `buildErrorFollowUpPrompt` (`src/main/services/agent/orchestrator.ts:562-615`).
-4. If `escalate_webchat`, run whitelisted `runReadOnlyDependencyChecks`, pre-register non-truncated `neededFiles` (<= 6,000 bytes) via `recordRead`, and assemble prompt with `SIMPLE_OUTPUT_FORMAT_HINT` (`src/main/services/agent/orchestrator.ts:616-637`, `src/main/services/agent/mitm-coordinator.ts:325`).
+1. If **Always WebChat** (`alwaysAskWebChat`) is enabled, skip local triage and run `selectRelevantFilesWithDecision` directly (`src/main/services/agent/orchestrator.ts:540`); otherwise extract user-pasted code blocks into `[BLOCK_n]` skeleton and run `triageUserTask` (`src/main/services/agent/mitm-coordinator.ts:206-236`).
+2. If `route === 'refuse'` or `local_direct` with `directAnswer`, finish immediately (`src/main/services/agent/orchestrator.ts:610-625`).
+3. If `local_direct` with `directCalls`, validate (`:626`) and execute locally (`:637`), then run `checkFileIntegrity` (`:653`); on any failure, auto-escalate with `buildErrorFollowUpPrompt`.
+4. If `escalate_webchat`, run whitelisted `runReadOnlyDependencyChecks`, optionally merge `selectRelevantFilesWithDecision` (`src/main/services/agent/orchestrator.ts:682`), pre-register non-truncated files (<= 6,000 bytes) via `recordRead`, and assemble prompt with `SIMPLE_OUTPUT_FORMAT_HINT` (`src/main/services/agent/mitm-coordinator.ts:325`).
 
 ## If you change this
 

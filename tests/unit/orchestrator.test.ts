@@ -1149,8 +1149,9 @@ I will list the directory and search for usages in parallel.
       expect(promptsSent[1]).toBe('Versi Python di sistem adalah Python 3.10.12. Lanjutkan buatkan skripnya.')
       expect(promptsSent[1]).not.toContain('Run State')
       expect(promptsSent[1]).not.toContain('Turn:')
-      // Finish tool call executed with summary/usage
-      expect(timeline.some((item) => item.toolCall?.name === 'finish' && item.toolCall?.args?.summary?.includes('Cara pakai'))).toBe(true)
+      // Single canonical finish card emitted (no duplicate `finish` tool card)
+      expect(timeline.some((item) => item.toolCall?.name === 'finish')).toBe(false)
+      expect(timeline.filter((item) => item.isFinish)).toHaveLength(1)
       expect(timeline.some((item) => item.isFinish && item.content?.includes('Cara pakai: python3 dl.py'))).toBe(true)
       expect(session.status).toBe('idle')
     } finally {
@@ -1212,6 +1213,211 @@ I will list the directory and search for usages in parallel.
       expect(promptsSent[1]).toContain('Run: <command>')
       expect(promptsSent[1]).not.toContain('Output a JSON tool call object')
     } finally {
+      saveTimeline.mockRestore()
+      getTimeline.mockRestore()
+      updateSession.mockRestore()
+      modifiedSpy.mockRestore()
+      fs.rmSync(workspace, { recursive: true, force: true })
+    }
+  })
+
+  it('preserves multi-file followUpPrompt up to MAX_TURN_RESULTS_CHARS (80k) instead of truncating at 24k', async () => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'abpp-orch-turn-budget-'))
+    const session: Session = {
+      id: `turn_budget_${Date.now()}`,
+      title: 'Turn budget test',
+      workspacePath: workspace,
+      targetId: 'deepseek',
+      status: 'running',
+      autoApprove: true,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    }
+
+    const middleMarker = 'MIDDLE_FILE_CONTENT_MUST_SURVIVE_40K_PROMPT'
+    const largeFollowUp = `${'A'.repeat(20_000)}\n${middleMarker}\n${'B'.repeat(20_000)}`
+
+    const promptsSent: string[] = []
+    let turn = 0
+    const modelTurn = vi.fn(async (promptText: string) => {
+      promptsSent.push(promptText)
+      turn++
+      if (turn === 1) return { ok: true, text: 'Read files' }
+      return { ok: true, text: 'STATUS: DONE\nSelesai.' }
+    })
+
+    const localDecoder = vi.fn(async (raw: string) => {
+      if (raw.includes('STATUS: DONE')) {
+        return { ok: true, parsed: { cleanContent: 'Selesai.', toolCalls: [], finished: true } }
+      }
+      return {
+        ok: true,
+        parsed: {
+          cleanContent: '',
+          toolCalls: [{ id: 'tc_1', name: 'list_directory', arguments: { DirectoryPath: '.' } }],
+          finished: false,
+        },
+      }
+    })
+
+    const localFollowUpDecider = vi.fn(async () => ({
+      ok: true,
+      data: {
+        decision: 'follow_up' as const,
+        followUpPrompt: largeFollowUp,
+      },
+    }))
+
+    const timeline: any[] = []
+    const saveTimeline = vi.spyOn(SessionRepository, 'saveTimelineItem').mockImplementation((item) => { timeline.push(item) })
+    const getTimeline = vi.spyOn(SessionRepository, 'getTimeline').mockImplementation(() => timeline)
+    const updateSession = vi.spyOn(SessionRepository, 'saveSession').mockImplementation(() => {})
+    const modifiedSpy = vi.spyOn(SessionRepository, 'getModifiedFiles').mockReturnValue([])
+
+    try {
+      await AgentOrchestrator.runLoop(
+        session,
+        'audit banyak file',
+        new AbortController().signal,
+        false,
+        modelTurn,
+        localDecoder,
+        undefined,
+        localFollowUpDecider,
+      )
+      expect(promptsSent).toHaveLength(2)
+      expect(promptsSent[1].length).toBeGreaterThan(40_000)
+      expect(promptsSent[1]).toContain(middleMarker)
+    } finally {
+      saveTimeline.mockRestore()
+      getTimeline.mockRestore()
+      updateSession.mockRestore()
+      modifiedSpy.mockRestore()
+      fs.rmSync(workspace, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps executing file write/read calls after a failed patch and only skips subsequent run_command calls', async () => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'abpp-selective-failfast-'))
+    const existingFile = path.join(workspace, 'existing.txt')
+    const newFile = path.join(workspace, 'created.txt')
+    fs.writeFileSync(existingFile, 'hello world\n', 'utf8')
+
+    const session: Session = {
+      id: `selective_failfast_${Date.now()}`,
+      title: 'Selective Fail-Fast',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      targetId: 'deepseek',
+      workspacePath: workspace,
+      autoApprove: true,
+      status: 'running',
+      delays: { cooldownTimerMs: 0, toolExecutionDelayMs: 0 },
+    }
+
+    const phases: string[] = []
+    AgentOrchestrator.setCallbacks({
+      onTimelineUpdate: () => {},
+      onSessionUpdate: () => {},
+      onTerminalChunk: () => {},
+      onAgentStatusChange: (act) => phases.push(act.phase),
+    })
+
+    const runSpy = vi.spyOn(ProcessRunner.prototype, 'run')
+    let turn = 0
+    const modelTurn = vi.fn(async () => {
+      turn++
+      if (turn === 1) return { ok: true, text: 'Apply edits and run bash' }
+      return { ok: true, text: 'Done after reviewing errors.' }
+    })
+    const localDecoder = vi.fn(async (raw: string) => {
+      if (raw.includes('Apply edits')) {
+        return {
+          ok: true,
+          parsed: {
+            cleanContent: '',
+            toolCalls: [
+              {
+                id: 'tc_fail_patch',
+                name: 'replace_file_content',
+                arguments: {
+                  TargetFile: existingFile,
+                  TargetContent: 'NON_EXISTENT_TEXT',
+                  ReplacementContent: 'UPDATED',
+                },
+              },
+              {
+                id: 'tc_write_ok',
+                name: 'write_file',
+                arguments: {
+                  TargetFile: newFile,
+                  CodeContent: 'written despite earlier patch failure\n',
+                  Overwrite: true,
+                },
+              },
+              {
+                id: 'tc_read_ok',
+                name: 'read_file',
+                arguments: { AbsolutePath: existingFile },
+              },
+              {
+                id: 'tc_bash_skip',
+                name: 'run_command',
+                arguments: { CommandLine: 'echo should_be_skipped' },
+              },
+            ],
+            finished: false,
+          },
+        }
+      }
+      return { ok: true, parsed: { cleanContent: 'All done', toolCalls: [], finished: true } }
+    })
+
+    const observedResults: any[] = []
+    const localFollowUpDecider = vi.fn(async (input: any) => {
+      observedResults.push(...input.toolResults)
+      return { ok: true, data: { decision: 'finish' as const, summary: 'Finished with partial results' } }
+    })
+
+    const timeline: any[] = []
+    const saveTimeline = vi.spyOn(SessionRepository, 'saveTimelineItem').mockImplementation((item) => { timeline.push(item) })
+    const getTimeline = vi.spyOn(SessionRepository, 'getTimeline').mockImplementation(() => timeline)
+    const updateSession = vi.spyOn(SessionRepository, 'saveSession').mockImplementation(() => {})
+    const modifiedSpy = vi.spyOn(SessionRepository, 'getModifiedFiles').mockReturnValue([])
+
+    try {
+      await AgentOrchestrator.runLoop(
+        session,
+        'patch, write, read, then run bash',
+        new AbortController().signal,
+        false,
+        modelTurn,
+        localDecoder,
+        undefined,
+        localFollowUpDecider,
+      )
+
+      // 1. write_file succeeded despite preceding replace_file_content failure
+      expect(fs.existsSync(newFile)).toBe(true)
+      expect(fs.readFileSync(newFile, 'utf8')).toContain('written despite earlier patch failure')
+      // 2. read_file succeeded
+      const readRes = observedResults.find((r) => r.toolCallId === 'tc_read_ok')
+      expect(readRes?.isError).toBe(false)
+      expect(readRes?.output).toContain('hello world')
+      // 3. run_command was skipped (never executed)
+      expect(runSpy).not.toHaveBeenCalled()
+      const bashRes = observedResults.find((r) => r.toolCallId === 'tc_bash_skip')
+      expect(bashRes?.isError).toBe(true)
+      expect(bashRes?.output).toContain("Skipped: Canceled because preceding action 'replace_file_content' failed.")
+      // 4. Activity phases emitted cleanly including idle on finish
+      expect(phases).toContain('building_prompt')
+      expect(phases).toContain('waiting_webchat')
+      expect(phases).toContain('decoding_response')
+      expect(phases).toContain('executing_tools')
+      expect(phases).toContain('verifying_result')
+      expect(phases[phases.length - 1]).toBe('idle')
+    } finally {
+      runSpy.mockRestore()
       saveTimeline.mockRestore()
       getTimeline.mockRestore()
       updateSession.mockRestore()

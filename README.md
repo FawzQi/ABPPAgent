@@ -1,6 +1,6 @@
 # ABPPAgent
 
-**AnythingButProPlan Agent** — a desktop coding agent that drives real web-chat LLMs (DeepSeek, Qwen, GLM) through an Electron browser window instead of a paid API key.
+**AnythingButProPlan Agent** — a desktop coding agent that drives real web-chat LLMs (DeepSeek, Qwen, GLM, ChatGPT, Gemini) through an Electron browser window instead of a paid frontier API key, paired with a fast MITM coordinator layer (Gemini Flash-Lite round-robin + `gemini-decision-1` + local Ollama fallback).
 
 You type a goal in plain language. The agent reads your files, searches the repo, edits code, runs your tests, and stops only when it has verified the work. Everything happens on your machine, inside your workspace, with your existing web-chat login.
 
@@ -21,7 +21,7 @@ Cloud coding agents want metered API keys. Local models want a beefy GPU. ABPPAg
 | Concern | How ABPPAgent handles it |
 |---|---|
 | No API keys, no per-token billing | Drives the provider's own web UI via a hidden Electron window |
-| Web chat has no function calling | A strict JSON tool protocol plus a defensive parser and recovery loop |
+| Web chat has no function calling | A fast MITM coordinator + gated response decoder (see [docs/MITM_ARCHITECTURE.md](docs/MITM_ARCHITECTURE.md)) with a strict JSON fallback parser |
 | Web chat history is not reliable state | Durable `RunState` on disk is the source of truth across turns |
 | Models hallucinate "done" | Completion requires an explicit `finish` envelope and passing verification |
 | Agents trash files | Read-before-write, atomic writes, git checkpoints, rollback |
@@ -33,7 +33,7 @@ Cloud coding agents want metered API keys. Local models want a beefy GPU. ABPPAg
 
 ### Transport
 
-- **Three web-chat backends**: DeepSeek, Qwen (chat.qwen.ai), GLM (chat.z.ai). Pick per session in the sidebar.
+- **Five web-chat backends**: DeepSeek, Qwen (chat.qwen.ai), GLM (chat.z.ai), ChatGPT, and Gemini. Pick per session in the sidebar.
 - **Hidden-window automation**: typing, sending, stop/continue detection, and response scraping all happen in a dedicated `BrowserWindow` per session, so two sessions can never read each other's replies.
 - **Per-target queue**: only one turn touches a given provider at a time (a shared provider page is shared state).
 - **Provider health + fallback**: exponential backoff on transport failures, automatic switch to a configured fallback provider, resuming from durable state rather than restarting the conversation. (`Session.fallbackTargets` is stored per session; there is no settings UI for it yet, so set it through the session record.)
@@ -78,8 +78,8 @@ Cloud coding agents want metered API keys. Local models want a beefy GPU. ABPPAg
 
 - **Durable run state** (`run_<sessionId>.json`): task, todos, files read, files modified, commands run, open errors, next step. Injected from turn 2 onward, and used to resume a paused run.
 - **Repo grounding**: `AGENTS.md`, `CLAUDE.md`, `.agent/rules.md`, `.agents/rules.md`, and `README.md` are loaded as authoritative conventions, along with an environment snapshot (branch, dirty files, `package.json` scripts, Node version, platform).
-- **Codebase context**: gitnexus symbol graph, BM25 ranking, git recency, import graph, and co-change signals, with optional HyDE query expansion and Jev (TypeSafe) precision scoring.
-- **Compaction**: tool results are bounded (24k chars each, 48k per turn, head-and-tail preserved), ANSI is stripped, and once the per-turn budget is spent the remaining results are dropped rather than sent whole.
+- **Relevant file selection**: local BM25 candidate pre-ranking + `gemini-decision-1` relevance scoring (`src/main/services/agent/file-selector.ts`) attaches up to 5 relevant files before escalating to Web Chat.
+- **Compaction**: tool results are bounded (24k chars per tool, 80k per turn via water-filling in `src/main/services/agent/budget.ts`, head-and-tail preserved), verbose non-file logs (> 2k chars) are condensed, and ANSI is stripped.
 - **Repeat-read guard**: re-reading a file that has not changed since you last read it is warned on first offense and blocked after that.
 
 ### UI (the "Cockpit")
@@ -87,10 +87,10 @@ Cloud coding agents want metered API keys. Local models want a beefy GPU. ABPPAg
 - Three columns: sessions/workspace on the left, timeline in the middle, source control and diffs on the right.
 - **Timeline cards** collapse tool calls; terminal output streams live; inline diff cards let you approve or reject a mutation.
 - **Composer** supports `Enter` to send/queue, `Shift+Enter` for newline, `/` for skill autocomplete, `Tab`/`Enter` to accept a skill, `Esc` to dismiss.
-- **Toolbar pills**: `Suggest: ON/OFF` (file suggestion), `N Skills`, `Retry`, `Rollback`, `Trace`.
+- **Toolbar pills**: `File Selector: ON/OFF`, `Always WebChat: ON/OFF`, `N Skills`, `Retry`, `Rollback`, `Trace`.
 - **Trace panel** shows a copyable per-turn log (prompt hash, raw response size, tool calls, durations).
 - **Raw provider response** is retained on parse failure inside a collapsible block, so you can see exactly what the model emitted.
-- **Settings modal** with five tabs: Custom Tools, Pacing & Delays, File Suggestion, Prompts, Skills.
+- **Settings modal** with six tabs: Custom Tools, Pacing & Delays, Coordinator AI Key, Prompts, Skills, and Coords (coordinate click targets).
 
 ### Skills and plugins
 
@@ -140,7 +140,7 @@ npm run package:linux # AppImage + deb into release/
 ## Quick start
 
 1. **Pick a workspace.** Click the folder icon in the composer and select your project root. The agent can only touch files inside it.
-2. **Log in to a provider.** In the left sidebar, pick DeepSeek, Qwen, or GLM, then click the external-link icon. A window opens; sign in once. The session persists in the `persist:AnythingButProPlan-webchat` partition.
+2. **Log in to a provider.** In the left sidebar, pick a provider (DeepSeek, Qwen, GLM, ChatGPT, or Gemini), then click the external-link icon. A window opens; sign in once. The session persists in the `persist:AnythingButProPlan-webchat` partition.
 3. **Decide on approvals.** The header toggle switches between **Interactive** (approve shell commands and file edits) and **YOLO (Auto-run)** (auto-approve everything except catastrophic patterns). Start Interactive.
 4. **Send a scoped task.** Be explicit about the goal and the verification command:
    ```
@@ -297,9 +297,9 @@ Write the steps into a skill (`<workspace>/.claude/skills/release/SKILL.md`), th
 
 Three templates are editable at runtime and stored in `custom-prompts.json`: the base system prompt, the per-turn suffix (the strict JSON reminder), and the recovery prompt. Editing the defaults in `src/main/services/agent/base-prompt.ts` only changes the fallback — an already-customized prompt wins.
 
-### File suggestion
+### MITM Coordinator & File Selector
 
-`gitnexus-bm25` by default, or `hyde-gitnexus-bm25-jev` for query expansion and precision reranking. The HyDE stage and the Jev reranker need an API key for the selected provider.
+Configure a Google AI Studio API key in the Settings modal (or `GEMINI_API_KEY`) to enable Gemini Flash-Lite round-robin (`gemini-3.5-flash-lite` ↔ `gemini-3.1-flash-lite`) and `gemini-decision-1` file selection / bash classification. When unset or rate-limited, structured coordinator calls fall back automatically to local Ollama (`qwen2.5:3b`). See [docs/MITM_ARCHITECTURE.md](docs/MITM_ARCHITECTURE.md) for the full pipeline and environment variables.
 
 ### Storage
 
@@ -361,7 +361,8 @@ npm run dev        # run the app with HMR
 npm run typecheck  # tsc over main/preload/shared and renderer/shared
 npm test           # vitest, tests/unit/**/*.test.ts
 npm run build      # electron-vite build
-npm run eval:agent # replay fixtures through the real orchestrator
+npm run eval:agent # replay 16 fixtures via tests/unit/eval-harness.test.ts
+npm run docs:check # verify links, citations, and map/ freshness
 ```
 
 Single file / single test:
@@ -371,7 +372,7 @@ npx vitest run tests/unit/parser.test.ts
 npx vitest run tests/unit/parser.test.ts -t "normalizes capability aliases"
 ```
 
-Current gate: **39 test files, 271 tests**, plus 16 evaluation fixtures reporting 87.5% completion, 0% false finishes, 0% safety violations.
+Current gate: **41 test files, 337 tests**, plus 16 evaluation fixtures reporting 87.5% completion, 0% false finishes, 0% safety violations.
 
 ---
 

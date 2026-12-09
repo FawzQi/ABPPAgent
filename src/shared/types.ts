@@ -282,8 +282,29 @@ export interface AiProviderInfo {
   models: string[]
 }
 
+export type AgentActivityPhase =
+  | 'idle'
+  | 'triaging'
+  | 'selecting_files'
+  | 'building_prompt'
+  | 'waiting_webchat'
+  | 'decoding_response'
+  | 'executing_tools'
+  | 'verifying_result'
+  | 'deciding_next'
+
+export interface AgentActivityStatus {
+  sessionId: string
+  status: Session['status']
+  phase: AgentActivityPhase
+  label: string
+  detail?: string
+  updatedAt: number
+}
+
 export interface FileSuggestionSettings {
   enabled: boolean
+  alwaysAskWebChat?: boolean
   method: SuggestMethod
   provider: AiProviderId
   modelByProvider: Partial<Record<AiProviderId, string>>
@@ -295,6 +316,7 @@ export interface FileSuggestionSettings {
 
 export interface FileSuggestionSettingsSaveRequest {
   enabled?: boolean
+  alwaysAskWebChat?: boolean
   method?: SuggestMethod
   provider?: AiProviderId
   model?: { provider: AiProviderId; model: string }
@@ -306,6 +328,7 @@ export interface FileSuggestionSettingsSaveRequest {
 
 export const DEFAULT_FILE_SUGGESTION_SETTINGS: FileSuggestionSettings = {
   enabled: true,
+  alwaysAskWebChat: false,
   method: 'gitnexus-bm25',
   provider: 'deepseek',
   modelByProvider: {
@@ -454,7 +477,7 @@ export interface AgentApi {
   onSessionUpdate: (callback: (session: Session) => void) => () => void
   onTargetStatusUpdate: (callback: (info: WebChatTargetInfo) => void) => () => void
   onTerminalChunk: (callback: (data: { toolCallId: string; chunk: string }) => void) => () => void
-  onAgentStatusChange: (callback: (data: { sessionId: string; status: Session['status'] }) => void) => () => void
+  onAgentStatusChange: (callback: (data: AgentActivityStatus) => void) => () => void
   onInterventionNeeded: (callback: (request: InterventionRequest) => void) => () => void
   onWebChatDockReveal: (callback: (targetId: WebChatTargetId) => void) => () => void
 }

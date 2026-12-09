@@ -3,8 +3,8 @@ type: object
 cluster: webchat
 universe: live
 status: verified
-verified_date: 2026-12-08
-verified_commit: 35ae1c8
+verified_date: 2026-12-10
+verified_commit: 8b620d9
 entity: src/main/services/web-chat/prompt-delivery.ts
 ---
 
@@ -18,12 +18,12 @@ Web chat UIs can stall, hit rate limits, or demand CAPTCHA/sign-in; emitting exp
 
 ## Shape
 
-- Entrypoints: `sendToWebChat` (`:1581`), `cancelWebChat` (`:1671`), `clickContinueInWebChat` (`:1689`).
-- Script builders: `buildScript` (`:62`), `buildPagePreflightScript` (`:579`), `buildSubmitStatusScript` (`:1230`), `isChallengePage` (`:540`).
-- Timeouts: `PREFLIGHT_TIMEOUT_MS = 15_000` (`:568`), `SEND_SCRIPT_TIMEOUT_MS = 8.5 min` (`:569`).
+- Entrypoints: `sendToWebChat` (`:1581`), `cancelWebChat` (`:1670`), `clickContinueInWebChat` (`:1688`).
+- Script builders: `buildScript` (`:57`), `buildPagePreflightScript` (`:574`), `buildSubmitStatusScript` (`:1225`), `isChallengePage` (`:535`).
+- Timeouts: `PREFLIGHT_TIMEOUT_MS = 15_000` (`:563`), `SEND_SCRIPT_TIMEOUT_MS = 8.5 min` (`:564`).
 - Diagnostics emitted: `'partial' | 'empty' | 'transport'`.
 
-Citations: `src/main/services/web-chat/prompt-delivery.ts:62`, `src/main/services/web-chat/prompt-delivery.ts:540`, `src/main/services/web-chat/prompt-delivery.ts:568-579`, `src/main/services/web-chat/prompt-delivery.ts:1586`
+Citations: `src/main/services/web-chat/prompt-delivery.ts:57`, `src/main/services/web-chat/prompt-delivery.ts:535`, `src/main/services/web-chat/prompt-delivery.ts:563-574`, `src/main/services/web-chat/prompt-delivery.ts:1581`
 
 ## Connected to
 
